@@ -28,6 +28,7 @@ constexpr cl_uint CL_DEVICE_NAME = 0x102B;
 constexpr cl_uint CL_DRIVER_VERSION = 0x102D;
 constexpr cl_uint CL_DEVICE_VERSION = 0x102F;
 constexpr cl_uint CL_PROGRAM_BUILD_LOG = 0x1183;
+constexpr cl_bitfield CL_MEM_READ_WRITE = 1 << 0;
 constexpr cl_bitfield CL_MEM_WRITE_ONLY = 1 << 1;
 constexpr cl_bitfield CL_MEM_READ_ONLY = 1 << 2;
 constexpr cl_bitfield CL_MEM_COPY_HOST_PTR = 1 << 5;
@@ -152,22 +153,176 @@ __kernel void stress(__global const float* a, __global const float* b, __global 
         x = x * 0.9f + y * 0.1f;
     c[i] = x;
 }
+
+uint pack(float3 c)
+{
+    c = clamp(c, 0.0f, 1.0f);
+    return ((uint)(c.x * 255.0f) << 16) | ((uint)(c.y * 255.0f) << 8) | (uint)(c.z * 255.0f);
+}
+
+// ---- Progressive path tracer (LuxMark-style): Cornell box, mirror/glass/diffuse spheres, area light.
+#define MAT_DIFFUSE 0
+#define MAT_MIRROR 1
+#define MAT_GLASS 2
+#define SAMPLES_PER_PASS 4
+#define MAX_DEPTH 8
+
+__constant float4 kSpheres[3] = {(float4)(27.0f, 16.5f, 47.0f, 16.5f),
+                                 (float4)(73.0f, 16.5f, 78.0f, 16.5f),
+                                 (float4)(50.0f, 8.0f, 105.0f, 8.0f)};
+__constant int kSphereMat[3] = {MAT_MIRROR, MAT_GLASS, MAT_DIFFUSE};
+// Planes: xyz = inward normal, w = offset (dot(n, p) == w).
+__constant float4 kPlanes[6] = {(float4)(1.0f, 0.0f, 0.0f, 1.0f),   (float4)(-1.0f, 0.0f, 0.0f, -99.0f),
+                                (float4)(0.0f, 0.0f, 1.0f, 0.0f),   (float4)(0.0f, 0.0f, -1.0f, -170.0f),
+                                (float4)(0.0f, 1.0f, 0.0f, 0.0f),   (float4)(0.0f, -1.0f, 0.0f, -81.6f)};
+__constant float3 kPlaneColor[6] = {(float3)(0.75f, 0.25f, 0.25f), (float3)(0.25f, 0.25f, 0.75f),
+                                    (float3)(0.75f, 0.75f, 0.75f), (float3)(0.0f, 0.0f, 0.0f),
+                                    (float3)(0.75f, 0.75f, 0.75f), (float3)(0.75f, 0.75f, 0.75f)};
+
+float rnd(uint* s)
+{
+    *s ^= *s << 13;
+    *s ^= *s >> 17;
+    *s ^= *s << 5;
+    return (*s & 0xFFFFFF) / 16777216.0f;
+}
+
+uint hash(uint s)
+{
+    s = (s ^ 61u) ^ (s >> 16);
+    s *= 9u;
+    s ^= s >> 4;
+    s *= 0x27d4eb2du;
+    s ^= s >> 15;
+    return s;
+}
+
+// Returns 0 = miss, 1 = surface, 2 = light.
+int intersect(float3 o, float3 d, float* t, float3* n, float3* albedo, int* mat)
+{
+    int kind = 0;
+    *t = 1e20f;
+    for (int i = 0; i < 6; ++i) {
+        float3 pn = kPlanes[i].xyz;
+        float denom = dot(pn, d);
+        if (denom < -1e-6f) {
+            float pt = (kPlanes[i].w - dot(pn, o)) / denom;
+            if (pt > 1e-3f && pt < *t) { *t = pt; *n = pn; *albedo = kPlaneColor[i]; *mat = MAT_DIFFUSE; kind = 1; }
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        float3 op = kSpheres[i].xyz - o;
+        float b = dot(op, d);
+        float det = b * b - dot(op, op) + kSpheres[i].w * kSpheres[i].w;
+        if (det < 0.0f) continue;
+        det = sqrt(det);
+        float st = b - det > 1e-3f ? b - det : b + det;
+        if (st > 1e-3f && st < *t) {
+            *t = st;
+            *n = normalize(o + d * st - kSpheres[i].xyz);
+            *mat = kSphereMat[i];
+            *albedo = kSphereMat[i] == MAT_DIFFUSE ? (float3)(0.85f, 0.7f, 0.25f) : (float3)(0.999f, 0.999f, 0.999f);
+            kind = 1;
+        }
+    }
+    // Rectangular area light just below the ceiling.
+    if (d.y > 1e-6f) {
+        float lt = (81.5f - o.y) / d.y;
+        float3 lp = o + d * lt;
+        if (lt > 1e-3f && lt < *t && lp.x > 35.0f && lp.x < 65.0f && lp.z > 70.0f && lp.z < 110.0f) {
+            *t = lt;
+            kind = 2;
+        }
+    }
+    return kind;
+}
+
+float3 radiance(float3 o, float3 d, uint* seed)
+{
+    float3 result = (float3)(0.0f, 0.0f, 0.0f);
+    float3 throughput = (float3)(1.0f, 1.0f, 1.0f);
+    for (int depth = 0; depth < MAX_DEPTH; ++depth) {
+        float t;
+        float3 n, albedo;
+        int mat;
+        int kind = intersect(o, d, &t, &n, &albedo, &mat);
+        if (kind == 0) break;
+        if (kind == 2) { result += throughput * (float3)(14.0f, 13.0f, 11.0f); break; }
+
+        float3 p = o + d * t;
+        float3 nl = dot(n, d) < 0.0f ? n : -n;
+        throughput *= albedo;
+        if (depth > 2) { // Russian roulette
+            float q = fmax(throughput.x, fmax(throughput.y, throughput.z));
+            if (rnd(seed) >= q) break;
+            throughput /= q;
+        }
+        float3 reflected = d - n * 2.0f * dot(n, d);
+        if (mat == MAT_DIFFUSE) {
+            float r1 = 6.2831853f * rnd(seed), r2 = rnd(seed), r2s = sqrt(r2);
+            float3 u = normalize(cross(fabs(nl.x) > 0.1f ? (float3)(0.0f, 1.0f, 0.0f) : (float3)(1.0f, 0.0f, 0.0f), nl));
+            float3 v = cross(nl, u);
+            d = normalize(u * cos(r1) * r2s + v * sin(r1) * r2s + nl * sqrt(1.0f - r2));
+            o = p + nl * 0.01f;
+        } else if (mat == MAT_MIRROR) {
+            d = reflected;
+            o = p + nl * 0.01f;
+        } else {
+            bool into = dot(n, nl) > 0.0f;
+            float nnt = into ? 1.0f / 1.5f : 1.5f, ddn = dot(d, nl);
+            float cos2t = 1.0f - nnt * nnt * (1.0f - ddn * ddn);
+            if (cos2t < 0.0f) { d = reflected; o = p + nl * 0.01f; continue; }
+            float3 tdir = normalize(d * nnt - n * ((into ? 1.0f : -1.0f) * (ddn * nnt + sqrt(cos2t))));
+            float r0 = 0.04f, c = 1.0f - (into ? -ddn : dot(tdir, n));
+            float re = r0 + (1.0f - r0) * c * c * c * c * c;
+            if (rnd(seed) < re) { d = reflected; o = p + nl * 0.01f; }
+            else { d = tdir; o = p - nl * 0.01f; }
+        }
+    }
+    return result;
+}
+
+__kernel void pathtrace(__global float4* accum, __global uint* out, int w, int h, int frame)
+{
+    int x = get_global_id(0), y = get_global_id(1);
+    if (x >= w || y >= h) return;
+    uint seed = hash((uint)(x * 1973 + y * 9277) ^ hash((uint)frame * 26699u)) | 1u;
+
+    float3 camPos = (float3)(50.0f, 52.0f, 295.6f);
+    float3 camDir = normalize((float3)(0.0f, -0.042612f, -1.0f));
+    float3 cx = (float3)(w * 0.5135f / h, 0.0f, 0.0f);
+    float3 cy = normalize(cross(cx, camDir)) * 0.5135f;
+
+    float3 color = (float3)(0.0f, 0.0f, 0.0f);
+    for (int s = 0; s < SAMPLES_PER_PASS; ++s) {
+        float sx = (x + rnd(&seed)) / w - 0.5f;
+        float sy = 0.5f - (y + rnd(&seed)) / h;
+        float3 d = normalize(cx * sx + cy * sy + camDir);
+        color += radiance(camPos + d * 140.0f, d, &seed);
+    }
+    int i = y * w + x;
+    float4 sum = (frame == 0 ? (float4)(0.0f, 0.0f, 0.0f, 0.0f) : accum[i]) + (float4)(color, (float)SAMPLES_PER_PASS);
+    accum[i] = sum;
+    out[i] = pack(pow(clamp(sum.xyz / sum.w, 0.0f, 1.0f), (float3)(1.0f / 2.2f)));
+}
 )";
 constexpr size_t kElements = 1 << 20;
 constexpr int kIterations = 256;
+constexpr int kSamplesPerPass = 4; // must match SAMPLES_PER_PASS in the kernel
 
 struct ClObjects {
     ClApi& cl;
     cl_context context = nullptr;
     cl_command_queue queue = nullptr;
-    cl_mem a = nullptr, b = nullptr, c = nullptr;
+    cl_mem a = nullptr, b = nullptr, c = nullptr, image = nullptr, accum = nullptr;
     cl_program program = nullptr;
-    cl_kernel kernel = nullptr;
+    cl_kernel kernel = nullptr, pathtrace = nullptr;
     ~ClObjects() {
         if (queue) cl.Finish(queue);
-        if (kernel) cl.ReleaseKernel(kernel);
+        for (cl_kernel k : {kernel, pathtrace})
+            if (k) cl.ReleaseKernel(k);
         if (program) cl.ReleaseProgram(program);
-        for (cl_mem m : {a, b, c})
+        for (cl_mem m : {a, b, c, image, accum})
             if (m) cl.ReleaseMemObject(m);
         if (queue) cl.ReleaseCommandQueue(queue);
         if (context) cl.ReleaseContext(context);
@@ -234,6 +389,7 @@ TestResult RunOpenCL(TestContext& ctx) {
         return Failed(ClError(L"clBuildProgram", err) + L": " + Widen(log.c_str()));
     }
     o.kernel = cl.CreateKernel(o.program, "stress", &err);
+    if (err == CL_SUCCESS) o.pathtrace = cl.CreateKernel(o.program, "pathtrace", &err);
     if (err != CL_SUCCESS) return Failed(ClError(L"clCreateKernel", err));
     int iterations = kIterations;
     cl.SetKernelArg(o.kernel, 0, sizeof(cl_mem), &o.a);
@@ -241,25 +397,90 @@ TestResult RunOpenCL(TestContext& ctx) {
     cl.SetKernelArg(o.kernel, 2, sizeof(cl_mem), &o.c);
     cl.SetKernelArg(o.kernel, 3, sizeof(int), &iterations);
 
+    // Render at the window size (capped at ~720p so each pass stays short); GDI stretches to the window.
+    RECT rc;
+    GetClientRect(ctx.hwnd, &rc);
+    int width = (std::max)(1, static_cast<int>(rc.right)), height = (std::max)(1, static_cast<int>(rc.bottom));
+    double scale = std::sqrt((1280.0 * 720.0) / (static_cast<double>(width) * height));
+    if (scale < 1.0) {
+        width = (std::max)(1, static_cast<int>(width * scale));
+        height = (std::max)(1, static_cast<int>(height * scale));
+    }
+    std::vector<uint32_t> pixels(static_cast<size_t>(width) * height);
+    const size_t imageBytes = pixels.size() * sizeof(uint32_t);
+    o.image = cl.CreateBuffer(o.context, CL_MEM_WRITE_ONLY, imageBytes, nullptr, &err);
+    if (err == CL_SUCCESS)
+        o.accum = cl.CreateBuffer(o.context, CL_MEM_READ_WRITE, pixels.size() * 4 * sizeof(float), nullptr, &err);
+    if (err != CL_SUCCESS) return Failed(ClError(L"clCreateBuffer (image)", err));
+    cl.SetKernelArg(o.pathtrace, 0, sizeof(cl_mem), &o.accum);
+    cl.SetKernelArg(o.pathtrace, 1, sizeof(cl_mem), &o.image);
+    cl.SetKernelArg(o.pathtrace, 2, sizeof(int), &width);
+    cl.SetKernelArg(o.pathtrace, 3, sizeof(int), &height);
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height; // top-down rows
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    HDC dc = GetDC(ctx.hwnd);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+
     TestResult result;
     ULONGLONG start = GetTickCount64();
     while (ctx.ShouldContinue()) {
+        int frame = static_cast<int>(result.work);
+        cl.SetKernelArg(o.pathtrace, 4, sizeof(int), &frame);
+
         size_t global = kElements;
+        size_t imageSize[2] = {static_cast<size_t>(width), static_cast<size_t>(height)};
         err = cl.EnqueueNDRangeKernel(o.queue, o.kernel, 1, nullptr, &global, nullptr, 0, nullptr, nullptr);
-        if (err != CL_SUCCESS) return Failed(ClError(L"clEnqueueNDRangeKernel", err) + L"; " + deviceName);
+        if (err == CL_SUCCESS)
+            err = cl.EnqueueNDRangeKernel(o.queue, o.pathtrace, 2, nullptr, imageSize, nullptr, 0, nullptr, nullptr);
+        if (err != CL_SUCCESS) {
+            ReleaseDC(ctx.hwnd, dc);
+            return Failed(ClError(L"clEnqueueNDRangeKernel", err) + L"; " + deviceName);
+        }
         err = cl.EnqueueReadBuffer(o.queue, o.c, CL_TRUE, 0, bytes, output.data(), 0, nullptr, nullptr);
-        if (err != CL_SUCCESS) return Failed(ClError(L"clEnqueueReadBuffer", err) + L"; " + deviceName);
+        if (err == CL_SUCCESS)
+            err = cl.EnqueueReadBuffer(o.queue, o.image, CL_TRUE, 0, imageBytes, pixels.data(), 0, nullptr, nullptr);
+        if (err != CL_SUCCESS) {
+            ReleaseDC(ctx.hwnd, dc);
+            return Failed(ClError(L"clEnqueueReadBuffer", err) + L"; " + deviceName);
+        }
         for (size_t i = 0; i < kElements; ++i) {
-            if (std::fabs(output[i] - expected[i]) > 1e-3f * (std::max)(1.0f, std::fabs(expected[i])))
+            if (std::fabs(output[i] - expected[i]) > 1e-3f * (std::max)(1.0f, std::fabs(expected[i]))) {
+                ReleaseDC(ctx.hwnd, dc);
                 return Failed(Format(L"Result mismatch at element %zu: got %f, expected %f; %s", i, output[i],
                                      expected[i], deviceName.c_str()));
+            }
         }
         ++result.work;
-    }
+        double elapsed = (std::max)(0.001, (GetTickCount64() - start) / 1000.0);
+        double msamples = static_cast<double>(pixels.size()) * kSamplesPerPass * result.work / 1e6;
 
-    double seconds = (GetTickCount64() - start) / 1000.0;
+        GetClientRect(ctx.hwnd, &rc);
+        SetStretchBltMode(dc, COLORONCOLOR);
+        StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, width, height, pixels.data(), &bmi, DIB_RGB_COLORS,
+                      SRCCOPY);
+        std::wstring overlay = Format(L"OpenCL path tracer  |  %s  |  %dx%d  |  %llu spp  |  %.2f MSamples/s  |  "
+                                      L"compute verified",
+                                      device->name.c_str(), width, height,
+                                      static_cast<unsigned long long>(result.work) * kSamplesPerPass,
+                                      msamples / elapsed);
+        TextOutW(dc, 8, 8, overlay.c_str(), static_cast<int>(overlay.size()));
+    }
+    ReleaseDC(ctx.hwnd, dc);
+
+    double seconds = (std::max)(0.001, (GetTickCount64() - start) / 1000.0);
+    double score = static_cast<double>(pixels.size()) * kSamplesPerPass * result.work / 1e6 / seconds;
     result.outcome = Outcome::Pass;
-    result.details = Format(L"%s; %llu kernel passes verified, %.1f passes/s", deviceName.c_str(),
-                            static_cast<unsigned long long>(result.work), seconds > 0 ? result.work / seconds : 0.0);
+    result.details = Format(L"%s; path tracer %dx%d, %llu spp, score %.2f MSamples/s; %llu compute passes verified",
+                            deviceName.c_str(), width, height,
+                            static_cast<unsigned long long>(result.work) * kSamplesPerPass, score,
+                            static_cast<unsigned long long>(result.work));
     return result;
 }

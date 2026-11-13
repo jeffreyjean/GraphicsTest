@@ -44,7 +44,7 @@ $p.ExitCode
 | TDR (D3D) | `DXGI_ERROR_DEVICE_REMOVED/HUNG/RESET`, `GetDeviceRemovedReason`, GPU not idle within 10 s |
 | TDR (any API) | System event log: `Display` event **4101** logged during the test (and once more after the run) |
 | OpenGL not on GPU | Renderer is `GDI Generic` / non-accelerated pixel format → FAIL |
-| OpenCL results | Every kernel pass is verified against a CPU reference |
+| OpenCL results | Every pass also runs a compute kernel verified against a CPU reference |
 | No OpenCL runtime | SKIP (does not fail the run) |
 
 On hybrid laptops the app requests the high-performance GPU (DXGI GPU preference, plus
@@ -78,7 +78,7 @@ system information panel flags it as `EMULATED`.
 |---|---|
 | `src\main.cpp` | UI, command line, test runner thread, crash handling |
 | `src\TestD3D12.cpp` / `TestD3D11.cpp` | Full-screen Mandelbrot pixel-shader load, device-removed / hang detection |
-| `src\TestOpenCL.cpp` | Dynamically loads `OpenCL.dll`, runs and verifies a compute kernel |
+| `src\TestOpenCL.cpp` | Dynamically loads `OpenCL.dll`; LuxMark-style progressive path tracer (Cornell box with mirror, glass and diffuse spheres) shown live with an MSamples/s score, plus a verified compute kernel |
 | `src\TestOpenGL.cpp` | WGL context, blended-overdraw rendering, GPU-vs-software check |
 | `src\SystemInfo.cpp` | System information panel, adapter selection, TDR event-log query |
 | `src\Log.cpp` | Log file, CSV results, formatting helpers |
