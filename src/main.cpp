@@ -17,7 +17,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
 
 namespace {
-constexpr ULONGLONG kTestMs = 10 * 1000;
+constexpr ULONGLONG kTestMs = 30 * 1000;
 enum { IDC_LABEL = 100, IDC_COMBO, IDC_RUN, IDC_STOP, IDC_STATUS, IDC_LOG, IDC_SYSINFO };
 enum ExitCode { kExitPass = 0, kExitFail = 1, kExitBadArgs = 2, kExitStopped = 3 };
 

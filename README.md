@@ -6,7 +6,7 @@ and no TDR** (GPU timeout / device removed).
 
 ## UI
 
-- **Test drop-down + Run / Stop** – run one API test or all tests (each test runs for 10 seconds).
+- **Test drop-down + Run / Stop** – run one API test or all tests (each test runs for 30 seconds).
 - **Render area** – live rendering from the running test.
 - **Log panel** – the same lines written to the log file.
 - **System information panel (right)** – Windows version and build, architecture, system model / BIOS,

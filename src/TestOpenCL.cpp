@@ -164,7 +164,7 @@ uint pack(float3 c)
 #define MAT_DIFFUSE 0
 #define MAT_MIRROR 1
 #define MAT_GLASS 2
-#define SAMPLES_PER_PASS 4
+#define SAMPLES_PER_PASS 1
 #define MAX_DEPTH 8
 
 __constant float4 kSpheres[3] = {(float4)(27.0f, 16.5f, 47.0f, 16.5f),
@@ -225,11 +225,11 @@ int intersect(float3 o, float3 d, float* t, float3* n, float3* albedo, int* mat)
             kind = 1;
         }
     }
-    // Rectangular area light just below the ceiling.
+    // Small, bright rectangular area light just below the ceiling (slow, LuxMark-like convergence).
     if (d.y > 1e-6f) {
         float lt = (81.5f - o.y) / d.y;
         float3 lp = o + d * lt;
-        if (lt > 1e-3f && lt < *t && lp.x > 35.0f && lp.x < 65.0f && lp.z > 70.0f && lp.z < 110.0f) {
+        if (lt > 1e-3f && lt < *t && lp.x > 42.0f && lp.x < 58.0f && lp.z > 80.0f && lp.z < 100.0f) {
             *t = lt;
             kind = 2;
         }
@@ -247,7 +247,7 @@ float3 radiance(float3 o, float3 d, uint* seed)
         int mat;
         int kind = intersect(o, d, &t, &n, &albedo, &mat);
         if (kind == 0) break;
-        if (kind == 2) { result += throughput * (float3)(14.0f, 13.0f, 11.0f); break; }
+        if (kind == 2) { result += throughput * (float3)(52.0f, 49.0f, 41.0f); break; }
 
         float3 p = o + d * t;
         float3 nl = dot(n, d) < 0.0f ? n : -n;
@@ -308,7 +308,7 @@ __kernel void pathtrace(__global float4* accum, __global uint* out, int w, int h
 )";
 constexpr size_t kElements = 1 << 20;
 constexpr int kIterations = 256;
-constexpr int kSamplesPerPass = 4; // must match SAMPLES_PER_PASS in the kernel
+constexpr int kSamplesPerPass = 1; // must match SAMPLES_PER_PASS in the kernel
 
 struct ClObjects {
     ClApi& cl;
@@ -397,11 +397,11 @@ TestResult RunOpenCL(TestContext& ctx) {
     cl.SetKernelArg(o.kernel, 2, sizeof(cl_mem), &o.c);
     cl.SetKernelArg(o.kernel, 3, sizeof(int), &iterations);
 
-    // Render at the window size (capped at ~720p so each pass stays short); GDI stretches to the window.
+    // Render at the window size (capped at ~1080p); GDI stretches to the window.
     RECT rc;
     GetClientRect(ctx.hwnd, &rc);
     int width = (std::max)(1, static_cast<int>(rc.right)), height = (std::max)(1, static_cast<int>(rc.bottom));
-    double scale = std::sqrt((1280.0 * 720.0) / (static_cast<double>(width) * height));
+    double scale = std::sqrt((1920.0 * 1080.0) / (static_cast<double>(width) * height));
     if (scale < 1.0) {
         width = (std::max)(1, static_cast<int>(width * scale));
         height = (std::max)(1, static_cast<int>(height * scale));
