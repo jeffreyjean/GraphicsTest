@@ -60,6 +60,9 @@ Written to `Logs\` next to the exe (falls back to `%TEMP%\GraphicsTest\Logs` if 
 
 ## Build
 
+Prebuilt Release executables (static CRT, `/MT` – no Visual C++ redistributable needed) are in
+`release\x64\GraphicsTest.exe` (Intel / NVIDIA / AMD) and `release\arm64\GraphicsTest.exe` (Qualcomm).
+
 Requires Visual Studio 2022+ (or Build Tools) with the C++ desktop workload and Windows SDK.
 ARM64 builds also need the **MSVC ARM64/ARM64EC build tools** component.
 
