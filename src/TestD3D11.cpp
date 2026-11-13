@@ -1,0 +1,124 @@
+#include "Common.h"
+
+#include <d3d11.h>
+#include <d3dcompiler.h>
+
+HRESULT CompileShader(const char* entry, const char* target, ID3DBlob** blob, std::wstring& error) {
+    ComPtr<ID3DBlob> errors;
+    HRESULT hr = D3DCompile(kStressShaderHlsl, sizeof(kStressShaderHlsl) - 1, "StressShader", nullptr, nullptr, entry,
+                            target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob, &errors);
+    if (FAILED(hr))
+        error = Format(L"Shader %hs (%hs) compile failed: %s %hs", entry, target, HrToString(hr).c_str(),
+                       errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+    return hr;
+}
+
+TestResult RunD3D11(TestContext& ctx) {
+    ComPtr<IDXGIFactory2> factory;
+    HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) return Failed(L"CreateDXGIFactory1 failed: " + HrToString(hr));
+
+    ComPtr<IDXGIAdapter1> adapter;
+    if (FAILED(PickHardwareAdapter(factory.Get(), &adapter))) return Failed(L"No hardware GPU adapter found");
+    std::wstring adapterName = AdapterSummary(adapter.Get());
+    Log(L"Direct3D 11: adapter %s", adapterName.c_str());
+
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    D3D_FEATURE_LEVEL level{};
+    hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, levels, _countof(levels),
+                           D3D11_SDK_VERSION, &device, &level, &context);
+    if (FAILED(hr)) return Failed(L"D3D11CreateDevice failed: " + HrToString(hr));
+
+    RECT rc;
+    GetClientRect(ctx.hwnd, &rc);
+    UINT width = rc.right > 0 ? static_cast<UINT>(rc.right) : 1;
+    UINT height = rc.bottom > 0 ? static_cast<UINT>(rc.bottom) : 1;
+
+    DXGI_SWAP_CHAIN_DESC1 sd{};
+    sd.Width = width;
+    sd.Height = height;
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.SampleDesc.Count = 1;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferCount = 2;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    sd.Scaling = DXGI_SCALING_STRETCH;
+    ComPtr<IDXGISwapChain1> swap;
+    hr = factory->CreateSwapChainForHwnd(device.Get(), ctx.hwnd, &sd, nullptr, nullptr, &swap);
+    if (FAILED(hr)) return Failed(L"CreateSwapChainForHwnd failed: " + HrToString(hr));
+
+    ComPtr<ID3D11Texture2D> backBuffer;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    swap->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+    hr = device->CreateRenderTargetView(backBuffer.Get(), nullptr, &rtv);
+    if (FAILED(hr)) return Failed(L"CreateRenderTargetView failed: " + HrToString(hr));
+
+    std::wstring error;
+    ComPtr<ID3DBlob> vsBlob, psBlob;
+    if (FAILED(CompileShader("VSMain", "vs_5_0", &vsBlob, error)) ||
+        FAILED(CompileShader("PSMain", "ps_5_0", &psBlob, error)))
+        return Failed(error);
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &vs);
+    hr = device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps);
+    if (FAILED(hr) || !vs) return Failed(L"Create shaders failed: " + HrToString(hr));
+
+    D3D11_BUFFER_DESC bd{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    ComPtr<ID3D11Buffer> constants;
+    hr = device->CreateBuffer(&bd, nullptr, &constants);
+    if (FAILED(hr)) return Failed(L"CreateBuffer failed: " + HrToString(hr));
+
+    D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
+    ComPtr<ID3D11Query> idleQuery;
+    device->CreateQuery(&qd, &idleQuery);
+
+    std::wstring failure;
+    TestResult result;
+    ULONGLONG start = GetTickCount64();
+    float aspect = static_cast<float>(width) / static_cast<float>(height);
+    D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+    while (ctx.ShouldContinue()) {
+        float cb[4] = {(GetTickCount64() - start) / 1000.0f, aspect, 0, 0};
+        context->UpdateSubresource(constants.Get(), 0, nullptr, cb, 0, 0);
+        context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+        context->RSSetViewports(1, &viewport);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(vs.Get(), nullptr, 0);
+        context->PSSetShader(ps.Get(), nullptr, 0);
+        context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+        context->Draw(3, 0);
+        hr = swap->Present(0, 0);
+        if (FAILED(hr)) {
+            failure = L"Present failed: " + HrToString(hr);
+            break;
+        }
+        ++result.work;
+    }
+
+    // Wait for the GPU to drain; a hang here means the GPU stopped making progress.
+    context->End(idleQuery.Get());
+    context->Flush();
+    ULONGLONG waitStart = GetTickCount64();
+    HRESULT q;
+    while ((q = context->GetData(idleQuery.Get(), nullptr, 0, 0)) == S_FALSE) {
+        if (GetTickCount64() - waitStart > 10000) {
+            if (failure.empty()) failure = L"GPU did not go idle within 10 s (possible hang)";
+            break;
+        }
+        Sleep(1);
+    }
+
+    HRESULT removed = device->GetDeviceRemovedReason();
+    if (FAILED(removed)) failure += (failure.empty() ? L"" : L"; ") + (L"Device removed (TDR): " + HrToString(removed));
+    if (!failure.empty()) return Failed(failure + L"; adapter " + adapterName);
+
+    double seconds = (GetTickCount64() - start) / 1000.0;
+    result.outcome = Outcome::Pass;
+    result.details = Format(L"%s; FL %s; %llu frames, %.1f FPS", adapterName.c_str(),
+                            level == D3D_FEATURE_LEVEL_11_1 ? L"11_1" : L"11_0",
+                            static_cast<unsigned long long>(result.work), seconds > 0 ? result.work / seconds : 0.0);
+    return result;
+}
