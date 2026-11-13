@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "Scenes.h"
 
 #include <d3d12.h>
 
@@ -70,6 +71,31 @@ TestResult RunD3D12(TestContext& ctx) {
         if (FAILED(hr)) return Failed(L"CreateCommandAllocator failed: " + HrToString(hr));
     }
 
+    D3D12_DESCRIPTOR_HEAP_DESC depthHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1,
+                                            D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    ComPtr<ID3D12DescriptorHeap> depthHeap;
+    hr = device->CreateDescriptorHeap(&depthHeapDesc, IID_PPV_ARGS(&depthHeap));
+    if (FAILED(hr)) return Failed(L"Create depth descriptor heap failed: " + HrToString(hr));
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC depthDesc{};
+    depthDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    depthDesc.Width = width;
+    depthDesc.Height = height;
+    depthDesc.DepthOrArraySize = depthDesc.MipLevels = 1;
+    depthDesc.Format = DXGI_FORMAT_D32_FLOAT;
+    depthDesc.SampleDesc.Count = 1;
+    depthDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    D3D12_CLEAR_VALUE depthClear{};
+    depthClear.Format = depthDesc.Format;
+    depthClear.DepthStencil.Depth = 1;
+    ComPtr<ID3D12Resource> depth;
+    hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &depthDesc,
+                                         D3D12_RESOURCE_STATE_DEPTH_WRITE, &depthClear, IID_PPV_ARGS(&depth));
+    if (FAILED(hr)) return Failed(L"Create depth buffer failed: " + HrToString(hr));
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv = depthHeap->GetCPUDescriptorHandleForHeapStart();
+    device->CreateDepthStencilView(depth.Get(), nullptr, dsv);
+
     D3D12_ROOT_PARAMETER param{};
     param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     param.Constants.Num32BitValues = 4;
@@ -84,7 +110,7 @@ TestResult RunD3D12(TestContext& ctx) {
 
     std::wstring error;
     ComPtr<ID3DBlob> vsBlob, psBlob;
-    if (FAILED(CompileShader("VSMain", "vs_5_0", &vsBlob, error)) ||
+    if (FAILED(CompileShader("VSSpheres", "vs_5_0", &vsBlob, error)) ||
         FAILED(CompileShader("PSMain", "ps_5_0", &psBlob, error)))
         return Failed(error);
 
@@ -97,6 +123,10 @@ TestResult RunD3D12(TestContext& ctx) {
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     pd.RasterizerState.DepthClipEnable = TRUE;
+    pd.DepthStencilState.DepthEnable = TRUE;
+    pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets = 1;
     pd.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -149,13 +179,16 @@ TestResult RunD3D12(TestContext& ctx) {
         D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
         rtv.ptr += static_cast<SIZE_T>(index) * rtvSize;
         float constants[4] = {(GetTickCount64() - start) / 1000.0f, aspect, 0, 0};
-        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        const float background[] = {0.005f, 0.012f, 0.045f, 1};
+        list->ClearRenderTargetView(rtv, background, 0, nullptr);
+        list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+        list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
         list->SetGraphicsRootSignature(rootSig.Get());
         list->SetGraphicsRoot32BitConstants(0, 4, constants, 0);
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &scissor);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        list->DrawInstanced(3, 1, 0, 0);
+        list->DrawInstanced(kSphereVertices, kSphereInstances, 0, 0);
 
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
@@ -187,7 +220,7 @@ TestResult RunD3D12(TestContext& ctx) {
 
     double seconds = (GetTickCount64() - start) / 1000.0;
     result.outcome = Outcome::Pass;
-    result.details = Format(L"%s; %llu frames, %.1f FPS", adapterName.c_str(),
+    result.details = Format(L"%s; orbital spheres; %llu frames, %.1f FPS", adapterName.c_str(),
                             static_cast<unsigned long long>(result.work), seconds > 0 ? result.work / seconds : 0.0);
     return result;
 }

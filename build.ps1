@@ -19,7 +19,8 @@ $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvarsall.bat'
 $hostArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
 $targets = if ($Arch -eq 'all') { 'x64', 'arm64' } else { $Arch }
 
-$common = '/nologo /std:c++17 /W4 /EHsc /utf-8 /Zi /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX'
+$common = '/nologo /std:c++17 /W4 /EHsc /utf-8 /Zi /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX ' +
+          '/Ithird_party\Vulkan-Headers\include'
 $cflags = if ($Config -eq 'Release') { "$common /O2 /MT /DNDEBUG" } else { "$common /Od /MTd" }
 $libs = 'user32.lib gdi32.lib advapi32.lib shell32.lib comctl32.lib dxgi.lib d3d11.lib d3d12.lib ' +
         'd3dcompiler.lib opengl32.lib wevtapi.lib dbghelp.lib'

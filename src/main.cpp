@@ -30,6 +30,7 @@ const TestEntry kTests[] = {
     {L"Direct3D 11", RunD3D11},
     {L"OpenCL", RunOpenCL},
     {L"OpenGL", RunOpenGL},
+    {L"Vulkan", RunVulkan},
 };
 
 struct Options {
@@ -43,7 +44,7 @@ const wchar_t kUsage[] =
     L"Usage: GraphicsTest.exe [-Stress [-Loop <minutes>]]\n"
     L"\n"
     L"  (no arguments)      Open the UI. Pick a test from the drop-down and press Run.\n"
-    L"  -Stress             Run all tests (D3D12, D3D11, OpenCL, OpenGL) once, then exit.\n"
+    L"  -Stress             Run all tests (D3D12, D3D11, OpenCL, OpenGL, Vulkan) once, then exit.\n"
     L"  -Stress -Loop <N>   Repeat all tests for N minutes in total, then exit.\n"
     L"\n"
     L"Exit code: 0 = pass, 1 = fail (crash / TDR / error), 2 = bad arguments, 3 = stopped by user.\n"
@@ -186,8 +187,8 @@ void WorkerMain(std::vector<int> tests, int loopMinutes) {
 
             const TestEntry& test = kTests[index];
             PostText(WM_APP_STATUS,
-                     loopEnd ? Format(L"Iteration %d: %s  (%.1f min left)", iteration, test.name,
-                                      (loopEnd - now) / 60000.0)
+                     loopEnd ? Format(L"Iteration %d: %s  (%llu s left)", iteration, test.name,
+                                      static_cast<unsigned long long>((loopEnd - now + 999) / 1000))
                              : Format(L"Running %s...", test.name));
             Log(L"--- [%d] %s started ---", iteration, test.name);
 

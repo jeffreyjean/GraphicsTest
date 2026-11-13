@@ -221,6 +221,9 @@ std::wstring CollectSystemInfo() {
     add(L"[OpenGL]");
     s += OpenGlSummary();
     add(L"");
+    add(L"[Vulkan]");
+    s += VulkanSummary();
+    add(L"");
     add(L"[Output]");
     add(L"  Log     : " + Log_LogPath());
     add(L"  Results : " + Log_ResultPath());

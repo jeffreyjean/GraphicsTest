@@ -1,11 +1,12 @@
 #include "Common.h"
+#include "Scenes.h"
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
 
 HRESULT CompileShader(const char* entry, const char* target, ID3DBlob** blob, std::wstring& error) {
     ComPtr<ID3DBlob> errors;
-    HRESULT hr = D3DCompile(kStressShaderHlsl, sizeof(kStressShaderHlsl) - 1, "StressShader", nullptr, nullptr, entry,
+    HRESULT hr = D3DCompile(kSceneShaderHlsl, sizeof(kSceneShaderHlsl) - 1, "SceneShader", nullptr, nullptr, entry,
                             target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob, &errors);
     if (FAILED(hr))
         error = Format(L"Shader %hs (%hs) compile failed: %s %hs", entry, target, HrToString(hr).c_str(),
@@ -55,9 +56,30 @@ TestResult RunD3D11(TestContext& ctx) {
     hr = device->CreateRenderTargetView(backBuffer.Get(), nullptr, &rtv);
     if (FAILED(hr)) return Failed(L"CreateRenderTargetView failed: " + HrToString(hr));
 
+    D3D11_TEXTURE2D_DESC depthDesc{};
+    depthDesc.Width = width;
+    depthDesc.Height = height;
+    depthDesc.MipLevels = depthDesc.ArraySize = 1;
+    depthDesc.Format = DXGI_FORMAT_D32_FLOAT;
+    depthDesc.SampleDesc.Count = 1;
+    depthDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    ComPtr<ID3D11Texture2D> depth;
+    hr = device->CreateTexture2D(&depthDesc, nullptr, &depth);
+    if (FAILED(hr)) return Failed(L"Create depth buffer failed: " + HrToString(hr));
+    ComPtr<ID3D11DepthStencilView> dsv;
+    hr = device->CreateDepthStencilView(depth.Get(), nullptr, &dsv);
+    if (FAILED(hr)) return Failed(L"CreateDepthStencilView failed: " + HrToString(hr));
+    D3D11_RASTERIZER_DESC rasterDesc{};
+    rasterDesc.FillMode = D3D11_FILL_SOLID;
+    rasterDesc.CullMode = D3D11_CULL_NONE;
+    rasterDesc.DepthClipEnable = TRUE;
+    ComPtr<ID3D11RasterizerState> raster;
+    hr = device->CreateRasterizerState(&rasterDesc, &raster);
+    if (FAILED(hr)) return Failed(L"CreateRasterizerState failed: " + HrToString(hr));
+
     std::wstring error;
     ComPtr<ID3DBlob> vsBlob, psBlob;
-    if (FAILED(CompileShader("VSMain", "vs_5_0", &vsBlob, error)) ||
+    if (FAILED(CompileShader("VSCubes", "vs_5_0", &vsBlob, error)) ||
         FAILED(CompileShader("PSMain", "ps_5_0", &psBlob, error)))
         return Failed(error);
     ComPtr<ID3D11VertexShader> vs;
@@ -83,13 +105,18 @@ TestResult RunD3D11(TestContext& ctx) {
     while (ctx.ShouldContinue()) {
         float cb[4] = {(GetTickCount64() - start) / 1000.0f, aspect, 0, 0};
         context->UpdateSubresource(constants.Get(), 0, nullptr, cb, 0, 0);
-        context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+        const float background[] = {0.045f, 0.018f, 0.008f, 1};
+        context->ClearRenderTargetView(rtv.Get(), background);
+        context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+        context->OMSetRenderTargets(1, rtv.GetAddressOf(), dsv.Get());
+        context->RSSetState(raster.Get());
         context->RSSetViewports(1, &viewport);
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context->VSSetShader(vs.Get(), nullptr, 0);
         context->PSSetShader(ps.Get(), nullptr, 0);
+        context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
         context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
-        context->Draw(3, 0);
+        context->DrawInstanced(kCubeVertices, kCubeInstances, 0, 0);
         hr = swap->Present(0, 0);
         if (FAILED(hr)) {
             failure = L"Present failed: " + HrToString(hr);
@@ -117,7 +144,7 @@ TestResult RunD3D11(TestContext& ctx) {
 
     double seconds = (GetTickCount64() - start) / 1000.0;
     result.outcome = Outcome::Pass;
-    result.details = Format(L"%s; FL %s; %llu frames, %.1f FPS", adapterName.c_str(),
+    result.details = Format(L"%s; animated cube city; FL %s; %llu frames, %.1f FPS", adapterName.c_str(),
                             level == D3D_FEATURE_LEVEL_11_1 ? L"11_1" : L"11_0",
                             static_cast<unsigned long long>(result.work), seconds > 0 ? result.work / seconds : 0.0);
     return result;

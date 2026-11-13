@@ -41,6 +41,7 @@ TestResult RunD3D12(TestContext& ctx);
 TestResult RunD3D11(TestContext& ctx);
 TestResult RunOpenCL(TestContext& ctx);
 TestResult RunOpenGL(TestContext& ctx);
+TestResult RunVulkan(TestContext& ctx);
 
 inline TestResult Failed(std::wstring details) {
     TestResult r;
@@ -81,37 +82,7 @@ int CountTdrEvents(const FILETIME& sinceUtc, std::wstring& error); // -1 on quer
 // TestD3D11.cpp
 HRESULT CompileShader(const char* entry, const char* target, ID3DBlob** blob, std::wstring& error);
 
-// TestOpenCL.cpp / TestOpenGL.cpp
+// TestOpenCL.cpp / TestOpenGL.cpp / TestVulkan.cpp
 std::wstring OpenClSummary();
 std::wstring OpenGlSummary();
-
-// Full-screen Mandelbrot zoom shared by the D3D11 and D3D12 tests; heavy per-pixel ALU load.
-inline constexpr char kStressShaderHlsl[] = R"(
-cbuffer Constants : register(b0) { float time; float aspect; float2 unused; };
-
-struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-
-VSOut VSMain(uint id : SV_VertexID)
-{
-    VSOut o;
-    float2 uv = float2((id << 1) & 2, id & 2);
-    o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
-    o.uv = uv;
-    return o;
-}
-
-float4 PSMain(VSOut i) : SV_Target
-{
-    float zoom = 1.5 + 1.2 * sin(time * 0.3);
-    float2 c = float2(-0.743643887, 0.131825904) + (i.uv * 2 - 1) * float2(aspect, 1) / exp(zoom * 2);
-    float2 z = 0;
-    int n = 0;
-    [loop] for (n = 0; n < 512; ++n)
-    {
-        z = float2(z.x * z.x - z.y * z.y, 2 * z.x * z.y) + c;
-        if (dot(z, z) > 4) break;
-    }
-    float t = n / 512.0;
-    return float4(0.5 + 0.5 * cos(6.28 * (t + float3(0, 0.33, 0.67) + time * 0.05)), 1);
-}
-)";
+std::wstring VulkanSummary();
