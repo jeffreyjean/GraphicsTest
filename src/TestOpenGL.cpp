@@ -125,6 +125,7 @@ TestResult RunOpenGL(TestContext& ctx) {
             return Failed(Format(L"glGetError 0x%04X%s; %s", glError,
                                  glError == kGlContextLost ? L" (GL_CONTEXT_LOST - TDR)" : L"", info.c_str()));
         ++result.work;
+        ctx.FramePresented();
     }
     glFinish();
 

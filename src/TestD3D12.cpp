@@ -109,14 +109,20 @@ TestResult RunD3D12(TestContext& ctx) {
     if (FAILED(hr)) return Failed(L"CreateRootSignature failed: " + HrToString(hr));
 
     std::wstring error;
-    ComPtr<ID3DBlob> vsBlob, psBlob;
-    if (FAILED(CompileShader("VSSpheres", "vs_5_0", &vsBlob, error)) ||
-        FAILED(CompileShader("PSMain", "ps_5_0", &psBlob, error)))
+    ComPtr<ID3DBlob> vsBlob, hsBlob, dsBlob, psBlob, skyVsBlob, skyPsBlob;
+    if (FAILED(CompileShader("VSMain", "vs_5_0", &vsBlob, error)) ||
+        FAILED(CompileShader("HSMain", "hs_5_0", &hsBlob, error)) ||
+        FAILED(CompileShader("DSCity", "ds_5_0", &dsBlob, error)) ||
+        FAILED(CompileShader("PSCity", "ps_5_0", &psBlob, error)) ||
+        FAILED(CompileShader("VSBackground", "vs_5_0", &skyVsBlob, error)) ||
+        FAILED(CompileShader("PSBackground", "ps_5_0", &skyPsBlob, error)))
         return Failed(error);
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
     pd.pRootSignature = rootSig.Get();
     pd.VS = {vsBlob->GetBufferPointer(), vsBlob->GetBufferSize()};
+    pd.HS = {hsBlob->GetBufferPointer(), hsBlob->GetBufferSize()};
+    pd.DS = {dsBlob->GetBufferPointer(), dsBlob->GetBufferSize()};
     pd.PS = {psBlob->GetBufferPointer(), psBlob->GetBufferSize()};
     pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     pd.SampleMask = UINT_MAX;
@@ -127,13 +133,25 @@ TestResult RunD3D12(TestContext& ctx) {
     pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
     pd.NumRenderTargets = 1;
     pd.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
     pd.SampleDesc.Count = 1;
     ComPtr<ID3D12PipelineState> pso;
     hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso));
     if (FAILED(hr)) return Failed(L"CreateGraphicsPipelineState failed: " + HrToString(hr));
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC skyDesc = pd;
+    skyDesc.VS = {skyVsBlob->GetBufferPointer(), skyVsBlob->GetBufferSize()};
+    skyDesc.PS = {skyPsBlob->GetBufferPointer(), skyPsBlob->GetBufferSize()};
+    skyDesc.HS = {};
+    skyDesc.DS = {};
+    skyDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    skyDesc.DepthStencilState.DepthEnable = FALSE;
+    skyDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    ComPtr<ID3D12PipelineState> skyPso;
+    hr = device->CreateGraphicsPipelineState(&skyDesc, IID_PPV_ARGS(&skyPso));
+    if (FAILED(hr)) return Failed(L"Create background pipeline failed: " + HrToString(hr));
 
     ComPtr<ID3D12GraphicsCommandList> list;
     hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators[0].Get(), pso.Get(),
@@ -153,6 +171,8 @@ TestResult RunD3D12(TestContext& ctx) {
         return WaitForSingleObject(fenceEvent.h, kGpuTimeoutMs) == WAIT_OBJECT_0;
     };
 
+    Log(L"Direct3D 12: %u instances, tessellation %.0f, %.0f lights", kCityInstances,
+        kCityTessellation, kCityLights);
     std::wstring failure;
     TestResult result;
     ULONGLONG start = GetTickCount64();
@@ -178,7 +198,7 @@ TestResult RunD3D12(TestContext& ctx) {
 
         D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
         rtv.ptr += static_cast<SIZE_T>(index) * rtvSize;
-        float constants[4] = {(GetTickCount64() - start) / 1000.0f, aspect, 0, 0};
+        float constants[4] = {(GetTickCount64() - start) / 1000.0f, aspect, kCityTessellation, kCityLights};
         const float background[] = {0.005f, 0.012f, 0.045f, 1};
         list->ClearRenderTargetView(rtv, background, 0, nullptr);
         list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
@@ -187,8 +207,12 @@ TestResult RunD3D12(TestContext& ctx) {
         list->SetGraphicsRoot32BitConstants(0, 4, constants, 0);
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &scissor);
+        list->SetPipelineState(skyPso.Get());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        list->DrawInstanced(kSphereVertices, kSphereInstances, 0, 0);
+        list->DrawInstanced(3, 1, 0, 0);
+        list->SetPipelineState(pso.Get());
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST);
+        list->DrawInstanced(kPatchVertices, kCityInstances, 0, 0);
 
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
@@ -206,9 +230,15 @@ TestResult RunD3D12(TestContext& ctx) {
             failure = L"Present failed: " + HrToString(hr);
             break;
         }
-        queue->Signal(fence.Get(), ++lastFence);
+        hr = queue->Signal(fence.Get(), lastFence + 1);
+        if (FAILED(hr)) {
+            failure = L"GPU fence Signal failed: " + HrToString(hr);
+            break;
+        }
+        ++lastFence;
         frameFence[index] = lastFence;
         ++result.work;
+        ctx.FramePresented();
     }
 
     // Always drain the GPU before releasing resources it may still use.
@@ -220,7 +250,9 @@ TestResult RunD3D12(TestContext& ctx) {
 
     double seconds = (GetTickCount64() - start) / 1000.0;
     result.outcome = Outcome::Pass;
-    result.details = Format(L"%s; orbital spheres; %llu frames, %.1f FPS", adapterName.c_str(),
+    result.details = Format(L"%s; futuristic neon city (%u instances, tess %.0f, %.0f lights); "
+                            L"%llu frames, %.1f FPS", adapterName.c_str(), kCityInstances,
+                            kCityTessellation, kCityLights,
                             static_cast<unsigned long long>(result.work), seconds > 0 ? result.work / seconds : 0.0);
     return result;
 }

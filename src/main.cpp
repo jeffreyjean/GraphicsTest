@@ -19,7 +19,8 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 namespace {
 constexpr ULONGLONG kTestMs = 30 * 1000;
 constexpr UINT_PTR kCountdownTimer = 1;
-enum { IDC_LABEL = 100, IDC_COMBO, IDC_RUN, IDC_STOP, IDC_STATUS, IDC_LOG, IDC_SYSINFO };
+constexpr UINT_PTR kOverlayTimer = 2;
+enum { IDC_LABEL = 100, IDC_COMBO, IDC_RUN, IDC_STOP, IDC_STATUS, IDC_LOG, IDC_SYSINFO, IDC_FPS };
 enum ExitCode { kExitPass = 0, kExitFail = 1, kExitBadArgs = 2, kExitStopped = 3 };
 
 struct TestEntry {
@@ -36,28 +37,34 @@ const TestEntry kTests[] = {
 
 struct Options {
     bool stress = false;
+    bool overlay = false;
     int loopMinutes = 0;
     bool help = false;
     std::wstring error;
 };
 
 const wchar_t kUsage[] =
-    L"Usage: GraphicsTest.exe [-Stress [-Loop <minutes>]]\n"
+    L"Usage: GraphicsTest.exe [-Stress] [-Loop <minutes>] [-Overlay]\n"
     L"\n"
     L"  (no arguments)      Open the UI. Pick a test from the drop-down and press Run.\n"
     L"  -Stress             Run all tests (D3D12, D3D11, OpenCL, OpenGL, Vulkan) once, then exit.\n"
     L"  -Stress -Loop <N>   Repeat all tests for N minutes in total, then exit.\n"
+    L"  -Overlay            Show live FPS in the top-right corner of the render area (default: hidden).\n"
     L"\n"
     L"Exit code: 0 = pass, 1 = fail (crash / TDR / error), 2 = bad arguments, 3 = stopped by user.\n"
     L"Logs and results (CSV) are written to the Logs folder next to the exe.\n";
 
 HINSTANCE g_inst;
 HWND g_main, g_label, g_combo, g_run, g_stop, g_status, g_host, g_log, g_sysinfo, g_render;
+HWND g_overlay;
 HFONT g_uiFont, g_monoFont;
 UINT g_dpi = 96;
 Options g_opts;
 std::atomic<bool> g_stopRequested{false};
 std::atomic<ULONGLONG> g_loopEnd{0};
+std::atomic<uint64_t> g_frames{0};
+uint64_t g_overlayFrames = 0;
+ULONGLONG g_overlayTick = 0;
 std::wstring g_runStatus;
 bool g_running = false;
 bool g_closePending = false;
@@ -76,6 +83,8 @@ Options ParseArgs() {
         const wchar_t* name = (arg[0] == L'-' || arg[0] == L'/') ? arg + 1 : arg;
         if (_wcsicmp(name, L"Stress") == 0) {
             o.stress = true;
+        } else if (_wcsicmp(name, L"Overlay") == 0) {
+            o.overlay = true;
         } else if (_wcsicmp(name, L"Loop") == 0) {
             wchar_t* end = nullptr;
             long minutes = i + 1 < argc ? wcstol(argv[i + 1], &end, 10) : 0;
@@ -198,7 +207,7 @@ void WorkerMain(std::vector<int> tests, int loopMinutes) {
             FILETIME testStartUtc;
             GetSystemTimeAsFileTime(&testStartUtc);
             HWND hwnd = reinterpret_cast<HWND>(SendMessageW(g_main, WM_APP_CREATE_RENDER, 0, 0));
-            TestContext ctx{hwnd, deadline, &g_stopRequested};
+            TestContext ctx{hwnd, deadline, &g_stopRequested, g_opts.overlay ? &g_frames : nullptr};
             TestResult result;
             DWORD exception = RunGuarded(test.fn, &ctx, &result);
             if (exception) {
@@ -261,6 +270,26 @@ void UpdateRunStatus() {
         ? Format(L"%s  (%llu s left)", g_runStatus.c_str(), static_cast<unsigned long long>(seconds))
         : g_runStatus;
     SetWindowTextW(g_status, text.c_str());
+}
+
+void UpdateFpsOverlay() {
+    if (!g_overlay || g_stopRequested) return;
+    const uint64_t frames = g_frames.load(std::memory_order_relaxed);
+    const ULONGLONG now = GetTickCount64();
+    if (!g_overlayTick) {
+        if (frames) {
+            g_overlayFrames = frames;
+            g_overlayTick = now;
+        }
+        return;
+    }
+    const ULONGLONG elapsed = now - g_overlayTick;
+    if (elapsed < 1000) return;
+    const double fps = (frames - g_overlayFrames) * 1000.0 / elapsed;
+    const std::wstring text = Format(L"FPS: %.1f", fps);
+    SetWindowTextW(g_overlay, text.c_str());
+    g_overlayFrames = frames;
+    g_overlayTick = now;
 }
 
 void UpdateButtons() {
@@ -327,6 +356,9 @@ void Layout() {
         GetClientRect(g_host, &host);
         MoveWindow(g_render, 0, 0, host.right, host.bottom, TRUE);
     }
+    if (g_overlay)
+        SetWindowPos(g_overlay, HWND_TOP, m + (std::max)(m, leftW - S(180) - m), top + m,
+                     S(180), S(28), SWP_NOACTIVATE);
 }
 
 void CreateControls(HWND hwnd) {
@@ -372,6 +404,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_running) UpdateRunStatus();
             return 0;
         }
+        if (wp == kOverlayTimer) {
+            UpdateFpsOverlay();
+            return 0;
+        }
+        break;
+    case WM_CTLCOLORSTATIC:
+        if (g_overlay && reinterpret_cast<HWND>(lp) == g_overlay) {
+            HDC dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, RGB(255, 255, 255));
+            SetBkColor(dc, RGB(0, 0, 0));
+            return reinterpret_cast<LRESULT>(GetStockObject(BLACK_BRUSH));
+        }
         break;
     case WM_COMMAND:
         if (LOWORD(wp) == IDC_RUN && !g_running) {
@@ -399,9 +443,33 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         GetClientRect(g_host, &host);
         g_render = CreateWindowExW(0, L"GraphicsTestRender", L"", WS_CHILD | WS_VISIBLE, 0, 0, host.right,
                                    host.bottom, g_host, nullptr, g_inst, nullptr);
+        g_frames.store(0, std::memory_order_relaxed);
+        g_overlayFrames = 0;
+        g_overlayTick = 0;
+        if (g_opts.overlay) {
+            g_overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT, L"STATIC", L"FPS: --",
+                                        WS_CHILD | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
+                                        0, 0, S(180), S(28), g_main,
+                                        reinterpret_cast<HMENU>(IDC_FPS), g_inst, nullptr);
+            if (!g_overlay) {
+                Log(L"ERROR: FPS overlay creation failed (Win32 error %lu)", GetLastError());
+            } else {
+                SendMessageW(g_overlay, WM_SETFONT, reinterpret_cast<WPARAM>(g_monoFont), TRUE);
+                if (!SetLayeredWindowAttributes(g_overlay, 0, 230, LWA_ALPHA))
+                    Log(L"ERROR: FPS overlay composition failed (Win32 error %lu)", GetLastError());
+                Layout();
+                if (!SetTimer(hwnd, kOverlayTimer, 250, nullptr)) {
+                    Log(L"ERROR: FPS overlay timer failed (Win32 error %lu)", GetLastError());
+                    SetWindowTextW(g_overlay, L"FPS: timer error");
+                }
+            }
+        }
         return reinterpret_cast<LRESULT>(g_render);
     }
     case WM_APP_DESTROY_RENDER:
+        KillTimer(hwnd, kOverlayTimer);
+        if (g_overlay) DestroyWindow(g_overlay);
+        g_overlay = nullptr;
         DestroyWindow(reinterpret_cast<HWND>(lp));
         g_render = nullptr;
         return 0;

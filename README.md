@@ -8,6 +8,8 @@ and no TDR** (GPU timeout / device removed).
 
 - **Test drop-down + Run / Stop** – run one API test or all tests (each test runs for 30 seconds).
 - **Render area** – live rendering from the running test.
+- **FPS overlay (optional)** – add `-Overlay` to show live FPS in the top-right corner of the
+  render area. Hidden by default.
 - **Log panel** – the same lines written to the log file.
 - **System information panel (right)** – Windows version and build, architecture, system model / BIOS,
   CPU, memory, every GPU adapter (vendor, device ID, driver version, memory), the adapter the D3D
@@ -17,13 +19,44 @@ The scenes make continuously running tests easy to distinguish:
 
 | Test | Live scene |
 |---|---|
-| Direct3D 12 | Blue/cyan shaded spheres orbiting a central sphere, with a moving camera and depth testing |
-| Direct3D 11 | Orange/gold rotating cube city on a platform, with animated heights, lighting, and depth testing |
+| Direct3D 12 | Futuristic neon city with a twisted central megatower, rounded/terraced skyscrapers, elevated ring roads, animated traffic, lit windows, and a hazy night sky |
+| Direct3D 11 | 576 orange/gold animated towers plus a platform, with 40x quad tessellation, displaced surfaces, and heavy procedural lighting |
 | OpenCL | Progressive Cornell-box path tracer with verified compute results |
 | OpenGL | Rotating blended triangles |
 | Vulkan | Green/purple animated 3D neon torus rendered by a ray-marching fragment shader |
 
 Each test runs for 30 seconds unless stopped, failed, skipped, or cut short by the total `-Loop` limit.
+
+### Direct3D stress workload and FPS
+
+Both Direct3D tests compile vertex, hull, domain, and pixel shaders at test startup and create
+a tessellation-enabled pipeline. Domain shaders evaluate eight octaves of animated displacement;
+pixel shaders combine procedural material detail, moving GGX-style lights (64 in D3D11,
+192 in D3D12), and six procedural visibility samples per light. Shader compilation happens once
+per test, not per frame.
+
+D3D12 uses 2,049 instanced objects at 64x tessellation, with a separate background pass.
+Its 3D procedural materials create metallic facade detail, illuminated windows, animated signs,
+neon architectural strips, and a circuit-like street grid without external texture assets.
+The city contains 576 district buildings, a central megatower, four elevated/crown rings,
+1,467 moving vehicles, and a ground platform. The camera slowly orbits the live scene.
+D3D11 keeps its orange/gold cube-city design, using 40x tessellation.
+
+D3D11 generates about **11.1 million triangles per frame** and D3D12 about **100.7 million**
+before clipping, using instanced four-control-point quad patches. The distinct colors, geometry,
+orbiting cameras, and depth testing remain visible.
+
+The goal is to push rendering below 60 FPS through real GPU work, **not** through an FPS cap,
+extra sleeps, or a fixed presentation delay. Actual FPS depends on GPU, driver, window size,
+and display/compositor behavior; below 60 FPS is not guaranteed on every system and is not
+a pass/fail criterion.
+
+With `-Overlay`, FPS is the number of successfully presented frames per elapsed sampling
+interval, refreshed about once per second after rendering begins. The display resets for each
+test and shows `FPS: --` during startup. This is application presentation throughput, not a
+GPU timestamp measurement or a count of physical display refreshes. For OpenCL it measures
+displayed path-tracer image updates, not compute-kernel throughput; the existing MSamples/s
+score remains separate. Without `-Overlay`, no FPS overlay is created.
 
 ## Command line
 
@@ -32,6 +65,8 @@ Each test runs for 30 seconds unless stopped, failed, skipped, or cut short by t
 .\GraphicsTest.exe -Stress               # run all five tests once, then exit
 .\GraphicsTest.exe -Stress -Loop 10      # repeat the test sequence for 10 minutes total
 .\GraphicsTest.exe -Loop 60              # equivalent to -Stress -Loop 60 (one hour)
+.\GraphicsTest.exe -Overlay              # manual UI with live FPS
+.\GraphicsTest.exe -Loop 10 -Overlay     # 10-minute stress loop with live FPS
 .\GraphicsTest.exe -Help                 # show usage without running tests
 ```
 
@@ -40,6 +75,7 @@ Each test runs for 30 seconds unless stopped, failed, skipped, or cut short by t
 | `-Stress` | Opens the UI, starts all five tests automatically, then closes the app when finished. One pass takes about 2.5 minutes at 30 seconds per test, plus startup and cleanup. |
 | `-Loop <minutes>` | Enables stress mode automatically and repeats the entire sequence for a total time budget. Accepts a whole number from `1` through `100000`; fractions, zero, negative values, and a missing value are invalid. |
 | `-Stress -Loop <minutes>` | Same as `-Loop <minutes>`; explicitly states both automatic execution and the total duration. |
+| `-Overlay` | Show live FPS in the render area's top-right corner for each test. Works with manual UI, `-Stress`, and `-Loop`; hidden when omitted. |
 
 Tests run sequentially in this order: **D3D12 -> D3D11 -> OpenCL -> OpenGL -> Vulkan**.
 The loop duration is for the **whole run**, not each test or each iteration. Each test gets up to
@@ -129,9 +165,10 @@ system information panel flags it as `EMULATED`.
 
 | File | Purpose |
 |---|---|
-| `src\main.cpp` | UI, command line, test runner thread, crash handling |
-| `src\TestD3D12.cpp` / `TestD3D11.cpp` | Distinct depth-tested 3D scenes, device-removed / hang detection |
-| `src\Scenes.h` | Procedural cube/sphere meshes, camera projection, and lighting shaders |
+| `src\main.cpp` | UI, command line, optional FPS overlay, test runner thread, crash handling |
+| `src\GraphicsTest.manifest` | Windows 10/11 compatibility, including layered child-window support for the FPS overlay |
+| `src\TestD3D12.cpp` / `TestD3D11.cpp` | Distinct tessellated 3D scenes, device-removed / hang detection |
+| `src\Scenes.h` | Quad patches, hull/domain displacement shaders, camera projection, and multi-light material shaders |
 | `src\TestOpenCL.cpp` | Dynamically loads `OpenCL.dll`; LuxMark-style progressive path tracer (Cornell box with mirror, glass and diffuse spheres) shown live with an MSamples/s score, plus a verified compute kernel |
 | `src\TestOpenGL.cpp` | WGL context, blended-overdraw rendering, GPU-vs-software check |
 | `src\TestVulkan.cpp` | Dynamically loaded Vulkan 1.0, hardware selection, Win32 swapchain, resize recovery, and GPU-error checks |

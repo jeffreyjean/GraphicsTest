@@ -78,15 +78,24 @@ TestResult RunD3D11(TestContext& ctx) {
     if (FAILED(hr)) return Failed(L"CreateRasterizerState failed: " + HrToString(hr));
 
     std::wstring error;
-    ComPtr<ID3DBlob> vsBlob, psBlob;
-    if (FAILED(CompileShader("VSCubes", "vs_5_0", &vsBlob, error)) ||
+    ComPtr<ID3DBlob> vsBlob, hsBlob, dsBlob, psBlob;
+    if (FAILED(CompileShader("VSMain", "vs_5_0", &vsBlob, error)) ||
+        FAILED(CompileShader("HSMain", "hs_5_0", &hsBlob, error)) ||
+        FAILED(CompileShader("DSCubes", "ds_5_0", &dsBlob, error)) ||
         FAILED(CompileShader("PSMain", "ps_5_0", &psBlob, error)))
         return Failed(error);
     ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11HullShader> hs;
+    ComPtr<ID3D11DomainShader> ds;
     ComPtr<ID3D11PixelShader> ps;
-    device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &vs);
+    hr = device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &vs);
+    if (FAILED(hr)) return Failed(L"CreateVertexShader failed: " + HrToString(hr));
+    hr = device->CreateHullShader(hsBlob->GetBufferPointer(), hsBlob->GetBufferSize(), nullptr, &hs);
+    if (FAILED(hr)) return Failed(L"CreateHullShader failed: " + HrToString(hr));
+    hr = device->CreateDomainShader(dsBlob->GetBufferPointer(), dsBlob->GetBufferSize(), nullptr, &ds);
+    if (FAILED(hr)) return Failed(L"CreateDomainShader failed: " + HrToString(hr));
     hr = device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps);
-    if (FAILED(hr) || !vs) return Failed(L"Create shaders failed: " + HrToString(hr));
+    if (FAILED(hr)) return Failed(L"CreatePixelShader failed: " + HrToString(hr));
 
     D3D11_BUFFER_DESC bd{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
     ComPtr<ID3D11Buffer> constants;
@@ -95,7 +104,11 @@ TestResult RunD3D11(TestContext& ctx) {
 
     D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
     ComPtr<ID3D11Query> idleQuery;
-    device->CreateQuery(&qd, &idleQuery);
+    hr = device->CreateQuery(&qd, &idleQuery);
+    if (FAILED(hr)) return Failed(L"Create GPU idle query failed: " + HrToString(hr));
+
+    Log(L"Direct3D 11: %u instances, tessellation %.0f, %.0f lights", kCubeInstances,
+        kCubeTessellation, kSceneLights);
 
     std::wstring failure;
     TestResult result;
@@ -103,7 +116,7 @@ TestResult RunD3D11(TestContext& ctx) {
     float aspect = static_cast<float>(width) / static_cast<float>(height);
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     while (ctx.ShouldContinue()) {
-        float cb[4] = {(GetTickCount64() - start) / 1000.0f, aspect, 0, 0};
+        float cb[4] = {(GetTickCount64() - start) / 1000.0f, aspect, kCubeTessellation, kSceneLights};
         context->UpdateSubresource(constants.Get(), 0, nullptr, cb, 0, 0);
         const float background[] = {0.045f, 0.018f, 0.008f, 1};
         context->ClearRenderTargetView(rtv.Get(), background);
@@ -111,18 +124,23 @@ TestResult RunD3D11(TestContext& ctx) {
         context->OMSetRenderTargets(1, rtv.GetAddressOf(), dsv.Get());
         context->RSSetState(raster.Get());
         context->RSSetViewports(1, &viewport);
-        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST);
         context->VSSetShader(vs.Get(), nullptr, 0);
+        context->HSSetShader(hs.Get(), nullptr, 0);
+        context->DSSetShader(ds.Get(), nullptr, 0);
         context->PSSetShader(ps.Get(), nullptr, 0);
         context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
+        context->HSSetConstantBuffers(0, 1, constants.GetAddressOf());
+        context->DSSetConstantBuffers(0, 1, constants.GetAddressOf());
         context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
-        context->DrawInstanced(kCubeVertices, kCubeInstances, 0, 0);
+        context->DrawInstanced(kPatchVertices, kCubeInstances, 0, 0);
         hr = swap->Present(0, 0);
         if (FAILED(hr)) {
             failure = L"Present failed: " + HrToString(hr);
             break;
         }
         ++result.work;
+        ctx.FramePresented();
     }
 
     // Wait for the GPU to drain; a hang here means the GPU stopped making progress.
@@ -144,7 +162,9 @@ TestResult RunD3D11(TestContext& ctx) {
 
     double seconds = (GetTickCount64() - start) / 1000.0;
     result.outcome = Outcome::Pass;
-    result.details = Format(L"%s; animated cube city; FL %s; %llu frames, %.1f FPS", adapterName.c_str(),
+    result.details = Format(L"%s; tessellated cube city (%u instances, tess %.0f, %.0f lights); FL %s; "
+                            L"%llu frames, %.1f FPS", adapterName.c_str(), kCubeInstances,
+                            kCubeTessellation, kSceneLights,
                             level == D3D_FEATURE_LEVEL_11_1 ? L"11_1" : L"11_0",
                             static_cast<unsigned long long>(result.work), seconds > 0 ? result.work / seconds : 0.0);
     return result;

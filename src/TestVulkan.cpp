@@ -604,7 +604,10 @@ TestResult RunVulkan(TestContext& ctx) {
             return Failed(VkError(L"vkQueuePresentKHR", presented) + L"; " + gpu);
         recreate = acquired == VK_SUBOPTIMAL_KHR || presented == VK_SUBOPTIMAL_KHR ||
                    presented == VK_ERROR_OUT_OF_DATE_KHR;
-        if (presented != VK_ERROR_OUT_OF_DATE_KHR) ++result.work;
+        if (presented != VK_ERROR_OUT_OF_DATE_KHR) {
+            ++result.work;
+            ctx.FramePresented();
+        }
     }
     if (!Check(vk.WaitForFences(vk.device, 1, &vk.fence, VK_TRUE, kGpuTimeoutNs), L"vkWaitForFences at finish", error) ||
         !Check(vk.DeviceWaitIdle(vk.device), L"vkDeviceWaitIdle at finish", error))

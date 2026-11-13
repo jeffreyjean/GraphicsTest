@@ -48,7 +48,7 @@ foreach ($target in $targets) {
     Write-Host "Building $target $Config -> $out" -ForegroundColor Cyan
     $cmd = "call `"$vcvars`" $vcArch >nul && cd /d `"$PSScriptRoot`" && " +
            "cl $cflags src\*.cpp /Fo`"$obj\\`" /Fd`"$obj\\`" /Fe`"$out\GraphicsTest.exe`" " +
-           "/link /SUBSYSTEM:WINDOWS /DEBUG /OPT:REF /OPT:ICF /MANIFEST:EMBED $libs"
+           "/link /SUBSYSTEM:WINDOWS /DEBUG /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:src\GraphicsTest.manifest $libs"
     & $env:ComSpec /c $cmd
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $target (exit $LASTEXITCODE)." }
 }

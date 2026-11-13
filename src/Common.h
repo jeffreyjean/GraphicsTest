@@ -25,8 +25,12 @@ struct TestContext {
     HWND hwnd;                       // window the test renders into
     ULONGLONG deadlineTick;          // GetTickCount64() value at which the test should stop
     const std::atomic<bool>* stop;   // user/close requested stop
+    std::atomic<uint64_t>* frames = nullptr;
 
     bool ShouldContinue() const { return !stop->load() && GetTickCount64() < deadlineTick; }
+    void FramePresented() const {
+        if (frames) frames->fetch_add(1, std::memory_order_relaxed);
+    }
 };
 
 struct TestResult {

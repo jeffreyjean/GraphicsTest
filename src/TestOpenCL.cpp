@@ -428,6 +428,7 @@ TestResult RunOpenCL(TestContext& ctx) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(255, 255, 255));
     SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    const int bannerY = ctx.frames ? MulDiv(44, static_cast<int>(GetDpiForWindow(ctx.hwnd)), 96) : 8;
 
     TestResult result;
     ULONGLONG start = GetTickCount64();
@@ -471,7 +472,8 @@ TestResult RunOpenCL(TestContext& ctx) {
                                       device->name.c_str(), width, height,
                                       static_cast<unsigned long long>(result.work) * kSamplesPerPass,
                                       msamples / elapsed);
-        TextOutW(dc, 8, 8, overlay.c_str(), static_cast<int>(overlay.size()));
+        TextOutW(dc, 8, bannerY, overlay.c_str(), static_cast<int>(overlay.size()));
+        ctx.FramePresented();
     }
     ReleaseDC(ctx.hwnd, dc);
 
