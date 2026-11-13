@@ -28,12 +28,42 @@ Each test runs for 30 seconds unless stopped, failed, skipped, or cut short by t
 ## Command line
 
 ```powershell
-GraphicsTest.exe                       # open the UI
-GraphicsTest.exe -Stress               # run all tests once, then exit
-GraphicsTest.exe -Stress -Loop 10      # repeat all tests for 10 minutes in total, then exit
+.\GraphicsTest.exe                       # open the UI; start tests manually
+.\GraphicsTest.exe -Stress               # run all five tests once, then exit
+.\GraphicsTest.exe -Stress -Loop 10      # repeat the test sequence for 10 minutes total
+.\GraphicsTest.exe -Loop 60              # equivalent to -Stress -Loop 60 (one hour)
+.\GraphicsTest.exe -Help                 # show usage without running tests
 ```
 
-The app is a GUI app; to wait for it and read the exit code from PowerShell:
+| Argument | Behavior |
+|---|---|
+| `-Stress` | Opens the UI, starts all five tests automatically, then closes the app when finished. One pass takes about 2.5 minutes at 30 seconds per test, plus startup and cleanup. |
+| `-Loop <minutes>` | Enables stress mode automatically and repeats the entire sequence for a total time budget. Accepts a whole number from `1` through `100000`; fractions, zero, negative values, and a missing value are invalid. |
+| `-Stress -Loop <minutes>` | Same as `-Loop <minutes>`; explicitly states both automatic execution and the total duration. |
+
+Tests run sequentially in this order: **D3D12 -> D3D11 -> OpenCL -> OpenGL -> Vulkan**.
+The loop duration is for the **whole run**, not each test or each iteration. Each test gets up to
+30 seconds; the final test is shortened to fit the remaining budget, and no further tests start
+after the deadline. For example, `-Loop 1` will not cover all five APIs. Use `-Stress` for a single
+complete pass or `-Stress -Loop 10` (or longer) for repeated coverage.
+
+The loop budget starts when the test worker starts, after initial system-information collection.
+Cleanup and the final TDR check (including a 2-second wait) can make process runtime exceed that
+budget. The status shows total seconds remaining, rounded up and refreshed every second while
+tests run, including during an individual test. The countdown continues across test transitions
+without resetting and stops when the run finishes or you request a stop.
+
+Unsupported tests can be skipped. Ordinary test failures are recorded while the remaining
+tests continue; a caught test crash stops the run. A loop continues until its deadline unless
+stopped or crashed, but any recorded failure makes the final exit code `1`.
+Click **Stop** or close the window to request a clean stop; this returns `3` unless a failure
+has already occurred, in which case failure takes precedence.
+
+Argument names are case-insensitive (`-stress` also works). Both modes still display the GUI;
+`-Stress` is automatic execution, not a headless mode.
+
+To wait for the GUI app and read its exit code from PowerShell, run from the folder containing
+the desired native executable (`release\x64` or `release\arm64`):
 
 ```powershell
 $p = Start-Process .\GraphicsTest.exe -ArgumentList '-Stress','-Loop','10' -Wait -PassThru
@@ -45,7 +75,7 @@ $p.ExitCode
 | 0 | Pass (skipped tests allowed) |
 | 1 | Fail – crash, TDR, or API error |
 | 2 | Invalid arguments |
-| 3 | Stopped by user |
+| 3 | Stopped by user (with no recorded failure) |
 
 ## Pass / fail rules
 
@@ -84,9 +114,13 @@ Running the Vulkan test requires a GPU driver providing a Vulkan runtime for the
 
 ```powershell
 .\build.ps1                  # Release, x64 + ARM64 -> bin\<arch>\Release\GraphicsTest.exe
-.\build.ps1 -Arch x64        # x64 only (Intel / NVIDIA / AMD)
-.\build.ps1 -Arch arm64      # ARM64 only (Qualcomm)
+.\build.ps1 -Arch x64        # x64 Release only -> bin\x64\Release\GraphicsTest.exe
+.\build.ps1 -Arch arm64      # ARM64 Release only -> bin\arm64\Release\GraphicsTest.exe
 ```
+
+`-Arch` selects the target **CPU architecture**, not the GPU vendor; omitting it (or using
+`-Arch all`) builds both. `-Config` defaults to `Release`; add `-Config Debug` for a debug build,
+written to `bin\<arch>\Debug\GraphicsTest.exe`.
 
 Use the native build for the device: running the x64 build on ARM64 works under emulation, but the
 system information panel flags it as `EMULATED`.

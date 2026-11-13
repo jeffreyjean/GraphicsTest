@@ -18,6 +18,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 namespace {
 constexpr ULONGLONG kTestMs = 30 * 1000;
+constexpr UINT_PTR kCountdownTimer = 1;
 enum { IDC_LABEL = 100, IDC_COMBO, IDC_RUN, IDC_STOP, IDC_STATUS, IDC_LOG, IDC_SYSINFO };
 enum ExitCode { kExitPass = 0, kExitFail = 1, kExitBadArgs = 2, kExitStopped = 3 };
 
@@ -56,6 +57,8 @@ HFONT g_uiFont, g_monoFont;
 UINT g_dpi = 96;
 Options g_opts;
 std::atomic<bool> g_stopRequested{false};
+std::atomic<ULONGLONG> g_loopEnd{0};
+std::wstring g_runStatus;
 bool g_running = false;
 bool g_closePending = false;
 int g_exitCode = kExitPass;
@@ -168,6 +171,7 @@ DWORD RunGuarded(TestFn fn, TestContext* ctx, TestResult* result) {
 void WorkerMain(std::vector<int> tests, int loopMinutes) {
     const ULONGLONG runStart = GetTickCount64();
     const ULONGLONG loopEnd = loopMinutes ? runStart + loopMinutes * 60000ULL : 0;
+    g_loopEnd = loopEnd;
     FILETIME runStartUtc;
     GetSystemTimeAsFileTime(&runStartUtc);
 
@@ -187,8 +191,7 @@ void WorkerMain(std::vector<int> tests, int loopMinutes) {
 
             const TestEntry& test = kTests[index];
             PostText(WM_APP_STATUS,
-                     loopEnd ? Format(L"Iteration %d: %s  (%llu s left)", iteration, test.name,
-                                      static_cast<unsigned long long>((loopEnd - now + 999) / 1000))
+                     loopEnd ? Format(L"Iteration %d: %s", iteration, test.name)
                              : Format(L"Running %s...", test.name));
             Log(L"--- [%d] %s started ---", iteration, test.name);
 
@@ -242,11 +245,23 @@ void WorkerMain(std::vector<int> tests, int loopMinutes) {
         iteration, (GetTickCount64() - runStart) / 60000.0);
     Log(L"Log: %s", Log_LogPath().c_str());
     Log(L"Results: %s", Log_ResultPath().c_str());
+    g_loopEnd = 0;
     PostText(WM_APP_STATUS, Format(L"Finished: %d pass, %d fail, %d skip", pass, fail, skip));
     PostMessageW(g_main, WM_APP_DONE, static_cast<WPARAM>(exitCode), 0);
 }
 
 // ---------------------------------------------------------------- UI
+
+void UpdateRunStatus() {
+    if (g_stopRequested) return;
+    const ULONGLONG loopEnd = g_loopEnd.load();
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG seconds = now < loopEnd ? (loopEnd - now + 999) / 1000 : 0;
+    const std::wstring text = loopEnd
+        ? Format(L"%s  (%llu s left)", g_runStatus.c_str(), static_cast<unsigned long long>(seconds))
+        : g_runStatus;
+    SetWindowTextW(g_status, text.c_str());
+}
 
 void UpdateButtons() {
     EnableWindow(g_combo, !g_running && !g_opts.stress);
@@ -258,8 +273,12 @@ void StartRun(std::vector<int> tests, int loopMinutes) {
     if (g_worker.joinable()) g_worker.join();
     g_running = true;
     g_stopRequested = false;
+    g_loopEnd = 0;
+    g_runStatus.clear();
     UpdateButtons();
     g_worker = std::thread(WorkerMain, std::move(tests), loopMinutes);
+    if (loopMinutes && !SetTimer(g_main, kCountdownTimer, 1000, nullptr))
+        Log(L"WARNING: countdown timer could not be started (Win32 error %lu)", GetLastError());
 }
 
 std::vector<int> AllTests() {
@@ -348,12 +367,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO:
         reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {S(900), S(560)};
         return 0;
+    case WM_TIMER:
+        if (wp == kCountdownTimer) {
+            if (g_running) UpdateRunStatus();
+            return 0;
+        }
+        break;
     case WM_COMMAND:
         if (LOWORD(wp) == IDC_RUN && !g_running) {
             int selection = static_cast<int>(SendMessageW(g_combo, CB_GETCURSEL, 0, 0));
             StartRun(selection <= 0 ? AllTests() : std::vector<int>{selection - 1}, 0);
         } else if (LOWORD(wp) == IDC_STOP && g_running) {
             g_stopRequested = true;
+            KillTimer(hwnd, kCountdownTimer);
             SetWindowTextW(g_status, L"Stopping...");
         }
         return 0;
@@ -361,7 +387,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_STATUS: {
         auto* text = reinterpret_cast<std::wstring*>(lp);
         if (msg == WM_APP_LOG) AppendLog(*text);
-        else SetWindowTextW(g_status, text->c_str());
+        else {
+            g_runStatus = *text;
+            UpdateRunStatus();
+        }
         delete text;
         return 0;
     }
@@ -377,9 +406,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_render = nullptr;
         return 0;
     case WM_APP_DONE:
+        KillTimer(hwnd, kCountdownTimer);
         g_running = false;
         if (g_worker.joinable()) g_worker.join();
         g_exitCode = static_cast<int>(wp);
+        SetWindowTextW(g_status, g_runStatus.c_str());
         UpdateButtons();
         if (g_opts.stress || g_closePending) DestroyWindow(hwnd);
         return 0;
@@ -388,6 +419,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Let the current test stop cleanly; the window closes on WM_APP_DONE.
             g_closePending = true;
             g_stopRequested = true;
+            KillTimer(hwnd, kCountdownTimer);
             SetWindowTextW(g_status, L"Stopping...");
             return 0;
         }

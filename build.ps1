@@ -1,9 +1,19 @@
 <#
 .SYNOPSIS
-    Builds GraphicsTest.exe for x64 (Intel / NVIDIA / AMD) and/or ARM64 (Qualcomm).
+    Builds GraphicsTest.exe for x64 and/or ARM64 Windows.
+.PARAMETER Arch
+    Target CPU architecture: x64, arm64, or all (default). This selects the executable
+    architecture, not the GPU vendor.
+.PARAMETER Config
+    Build configuration: Release (default) or Debug.
 .EXAMPLE
-    .\build.ps1                      # Release, x64 + ARM64
-    .\build.ps1 -Arch arm64 -Config Debug
+    .\build.ps1                      # Release, both architectures -> bin\<arch>\Release\GraphicsTest.exe
+.EXAMPLE
+    .\build.ps1 -Arch x64            # x64 only -> bin\x64\Release\GraphicsTest.exe
+.EXAMPLE
+    .\build.ps1 -Arch arm64          # ARM64 only -> bin\arm64\Release\GraphicsTest.exe
+.EXAMPLE
+    .\build.ps1 -Arch arm64 -Config Debug  # ARM64 Debug -> bin\arm64\Debug\GraphicsTest.exe
 #>
 param(
     [ValidateSet('x64', 'arm64', 'all')][string]$Arch = 'all',
