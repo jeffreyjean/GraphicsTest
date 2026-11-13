@@ -13,6 +13,8 @@
 
 namespace {
 constexpr uint64_t kGpuTimeoutNs = 10000000000ULL;
+constexpr float kOceanSteps = 192;
+constexpr float kCloudSteps = 192;
 
 std::wstring VkError(const wchar_t* call, VkResult result) {
     const wchar_t* name = L"";
@@ -509,7 +511,7 @@ struct Vulkan {
         VkRect2D scissor{{0, 0}, extent};
         CmdSetViewport(command, 0, 1, &viewport);
         CmdSetScissor(command, 0, 1, &scissor);
-        float constants[] = {time, static_cast<float>(extent.width) / extent.height, 0, 0};
+        float constants[] = {time, static_cast<float>(extent.width) / extent.height, kOceanSteps, kCloudSteps};
         CmdPushConstants(command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), constants);
         CmdDraw(command, 3, 1, 0, 0);
         CmdEndRenderPass(command);
@@ -554,6 +556,8 @@ TestResult RunVulkan(TestContext& ctx) {
     if (outcome != Outcome::Pass) return outcome == Outcome::Skip ? Skipped(error) : Failed(error);
     std::wstring gpu = GpuSummary(vk.properties);
     Log(L"Vulkan: %s", gpu.c_str());
+    Log(L"Vulkan storm: 24 wave components, %.0f ocean steps, %.0f cloud steps, self-shadowed cloud reflections",
+        kOceanSteps, kCloudSteps);
     TestResult result;
     ULONGLONG start = GetTickCount64();
     bool recreate = true;
@@ -615,7 +619,8 @@ TestResult RunVulkan(TestContext& ctx) {
     if (!result.work && !ctx.stop->load()) return Failed(L"No Vulkan frames were presented; " + gpu);
     result.outcome = Outcome::Pass;
     double seconds = (GetTickCount64() - start) / 1000.0;
-    result.details = Format(L"%s; animated neon torus; %llu frames, %.1f FPS", gpu.c_str(),
-                            static_cast<unsigned long long>(result.work), seconds > 0 ? result.work / seconds : 0.0);
+    result.details = Format(L"%s; hurricane ocean (24 waves, %.0f ocean steps, %.0f cloud steps); %llu frames, %.1f FPS",
+                            gpu.c_str(), kOceanSteps, kCloudSteps, static_cast<unsigned long long>(result.work),
+                            seconds > 0 ? result.work / seconds : 0.0);
     return result;
 }

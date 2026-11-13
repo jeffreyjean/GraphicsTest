@@ -23,7 +23,7 @@ The scenes make continuously running tests easy to distinguish:
 | Direct3D 11 | 576 orange/gold animated towers plus a platform, with 40x quad tessellation, displaced surfaces, and heavy procedural lighting |
 | OpenCL | Progressive Cornell-box path tracer with verified compute results |
 | OpenGL | Rotating blended triangles |
-| Vulkan | Green/purple animated 3D neon torus rendered by a ray-marching fragment shader |
+| Vulkan | Stormy ocean with animated waves and foam, a rotating volumetric hurricane with a clear eye, cloud shadows/reflections, and soft lightning illumination |
 
 Each test runs for 30 seconds unless stopped, failed, skipped, or cut short by the total `-Loop` limit.
 
@@ -57,6 +57,24 @@ test and shows `FPS: --` during startup. This is application presentation throug
 GPU timestamp measurement or a count of physical display refreshes. For OpenCL it measures
 displayed path-tracer image updates, not compute-kernel throughput; the existing MSamples/s
 score remains separate. Without `-Overlay`, no FPS overlay is created.
+
+### Vulkan storm workload
+
+Vulkan renders a procedural ocean and hurricane from an animated aerial camera. The ocean
+combines 24 directional wave components with sharp crests, analytic surface normals, foam,
+Fresnel reflections, sunlight, and distance fog. Each water intersection uses up to 192
+heightfield steps plus eight refinements.
+
+The hurricane has a clear eye, rotating spiral arms, and six-octave 3D cloud noise.
+Volumetric integration uses up to 192 primary samples with eight light-ray samples per
+occupied step for self-shadowing. Water reflections use another 64 cloud samples with
+four light-ray samples per occupied step; 12 additional samples cast cloud shadows onto
+the ocean. These samples contribute to the visible image rather than adding artificial delays.
+
+This is an animated procedural storm visualization, not a scientific fluid/weather solver.
+Like the Direct3D workloads, it targets below 60 FPS through real GPU work, without an
+FPS cap; actual performance depends on the system and render size. Use `-Overlay` and select
+**Vulkan** to see its live FPS. The embedded SPIR-V needs no shader compiler at runtime.
 
 ## Command line
 
