@@ -20,6 +20,8 @@ namespace {
 constexpr ULONGLONG kTestMs = 30 * 1000;
 constexpr UINT_PTR kCountdownTimer = 1;
 constexpr UINT_PTR kOverlayTimer = 2;
+constexpr UINT_PTR kToggleTimer = 3;
+constexpr UINT kToggleMs = 10 * 1000;
 enum { IDC_LABEL = 100, IDC_COMBO, IDC_RUN, IDC_STOP, IDC_STATUS, IDC_LOG, IDC_SYSINFO, IDC_FPS };
 enum ExitCode { kExitPass = 0, kExitFail = 1, kExitBadArgs = 2, kExitStopped = 3 };
 
@@ -38,18 +40,20 @@ const TestEntry kTests[] = {
 struct Options {
     bool stress = false;
     bool overlay = false;
+    bool toggle = false;
     int loopMinutes = 0;
     bool help = false;
     std::wstring error;
 };
 
 const wchar_t kUsage[] =
-    L"Usage: GraphicsTest.exe [-Stress] [-Loop <minutes>] [-Overlay]\n"
+    L"Usage: GraphicsTest.exe [-Stress] [-Loop <minutes>] [-Overlay] [-Toggle]\n"
     L"\n"
     L"  (no arguments)      Open the UI. Pick a test from the drop-down and press Run.\n"
     L"  -Stress             Run all tests (D3D12, D3D11, OpenCL, OpenGL, Vulkan) once, then exit.\n"
     L"  -Stress -Loop <N>   Repeat all tests for N minutes in total, then exit.\n"
     L"  -Overlay            Show live FPS in the top-right corner of the render area (default: hidden).\n"
+    L"  -Toggle             Switch the window between full screen and window mode every 10 seconds.\n"
     L"\n"
     L"Exit code: 0 = pass, 1 = fail (crash / TDR / error), 2 = bad arguments, 3 = stopped by user.\n"
     L"Logs and results (CSV) are written to the Logs folder next to the exe.\n";
@@ -71,6 +75,9 @@ bool g_closePending = false;
 int g_exitCode = kExitPass;
 std::thread g_worker;
 std::wstring g_lastDump;
+bool g_fullScreen = false;
+int g_toggleCount = 0;
+WINDOWPLACEMENT g_windowedPlacement{sizeof(WINDOWPLACEMENT)};
 
 int S(int value) { return MulDiv(value, static_cast<int>(g_dpi), 96); }
 
@@ -85,6 +92,8 @@ Options ParseArgs() {
             o.stress = true;
         } else if (_wcsicmp(name, L"Overlay") == 0) {
             o.overlay = true;
+        } else if (_wcsicmp(name, L"Toggle") == 0) {
+            o.toggle = true;
         } else if (_wcsicmp(name, L"Loop") == 0) {
             wchar_t* end = nullptr;
             long minutes = i + 1 < argc ? wcstol(argv[i + 1], &end, 10) : 0;
@@ -292,6 +301,33 @@ void UpdateFpsOverlay() {
     g_overlayTick = now;
 }
 
+// -Toggle: borderless full screen on the window's monitor, then back to the saved window placement.
+void ToggleFullScreen() {
+    const LONG style = GetWindowLongW(g_main, GWL_STYLE);
+    if (!g_fullScreen) {
+        MONITORINFO mi{sizeof(mi)};
+        if (!GetWindowPlacement(g_main, &g_windowedPlacement) ||
+            !GetMonitorInfoW(MonitorFromWindow(g_main, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            Log(L"WARNING: full screen toggle skipped (Win32 error %lu)", GetLastError());
+            return;
+        }
+        SetWindowLongW(g_main, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+        SetWindowPos(g_main, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    } else {
+        SetWindowLongW(g_main, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        SetWindowPlacement(g_main, &g_windowedPlacement);
+        SetWindowPos(g_main, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+    g_fullScreen = !g_fullScreen;
+    ++g_toggleCount;
+    RECT host{};
+    GetClientRect(g_host, &host);
+    Log(L"Display mode: %s (toggle %d), render area %ldx%ld", g_fullScreen ? L"full screen" : L"window", g_toggleCount,
+        host.right, host.bottom);
+}
+
 void UpdateButtons() {
     EnableWindow(g_combo, !g_running && !g_opts.stress);
     EnableWindow(g_run, !g_running && !g_opts.stress);
@@ -408,6 +444,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             UpdateFpsOverlay();
             return 0;
         }
+        if (wp == kToggleTimer) {
+            ToggleFullScreen();
+            return 0;
+        }
         break;
     case WM_CTLCOLORSTATIC:
         if (g_overlay && reinterpret_cast<HWND>(lp) == g_overlay) {
@@ -493,6 +533,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_DESTROY:
+        KillTimer(hwnd, kToggleTimer);
         Log_SetWindow(nullptr);
         PostQuitMessage(g_exitCode);
         return 0;
@@ -572,6 +613,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     SetWindowTextW(g_sysinfo, ToCrLf(info).c_str());
     Log(L"System information:\n%s", info.c_str());
 
+    if (g_opts.toggle) {
+        if (SetTimer(hwnd, kToggleTimer, kToggleMs, nullptr))
+            Log(L"Toggle: switching between full screen and window mode every %u seconds", kToggleMs / 1000);
+        else
+            Log(L"ERROR: toggle timer could not be started (Win32 error %lu)", GetLastError());
+    }
     if (g_opts.stress) StartRun(AllTests(), g_opts.loopMinutes);
 
     MSG msg;
