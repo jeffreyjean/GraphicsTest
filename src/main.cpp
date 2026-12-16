@@ -677,7 +677,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     // Before anything loads vulkan-1.dll (the system information below already creates a Vulkan instance).
     if (g_opts.vulkanNoDozen) {
         SetEnvironmentVariableW(L"VK_LOADER_DRIVERS_DISABLE", L"*dzn*");
-        SetEnvironmentVariableW(L"VK_LOADER_LAYERS_DISABLE", L"*dzn*,*dozen*");
+        SetEnvironmentVariableW(L"VK_LOADER_LAYERS_DISABLE", L"VK_LAYER_MSFT_driver_sorting,*dzn*,*dozen*");
     }
     g_vulkanKeepLoaded = g_opts.vulkanKeepLoaded;
 
