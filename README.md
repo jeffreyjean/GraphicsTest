@@ -141,8 +141,8 @@ $p.ExitCode
 
 | Check | How it is detected |
 |---|---|
-| Crash in a test | SEH guard around each test → minidump `GraphicsTest_crash_*.dmp`, result FAIL, run stops. The FAIL details name where it crashed and, for an access violation, what was read, written or executed (`module+0xOFFSET`, or `in no loaded module`, which usually means code or data of a DLL that was already unloaded) |
-| Crash on another thread | Unhandled-exception filter → minidump + FAIL row before the process exits |
+| Crash in a test | SEH guard around each test → full-memory dump `GraphicsTest_crash_*.dmp`, result FAIL, run stops. The FAIL details name where it crashed and, for an access violation, what was read, written or executed (`module+0xOFFSET`, or `in no loaded module`, which usually means code or data of a DLL that was already unloaded) |
+| Crash on another thread | Unhandled-exception filter → full-memory dump + FAIL row before the process exits |
 | TDR (D3D) | `DXGI_ERROR_DEVICE_REMOVED/HUNG/RESET`, `GetDeviceRemovedReason`, GPU not idle within 10 s |
 | TDR (any API) | System event log: `Display` event **4101** logged during the test (and once more after the run) |
 | OpenGL not on GPU | Renderer is `GDI Generic` / non-accelerated pixel format → FAIL |
@@ -168,7 +168,7 @@ Written to `Logs\` next to the exe (falls back to `%TEMP%\GraphicsTest\Logs` if 
   screen (OpenCL counts verified compute passes), the number of switches during the scene, and the longest frame
   interval in the second after a switch, in ms (it includes any Direct3D swap-chain resize). Each frame interval
   counts toward the mode the previous frame was shown in. The log adds a `Display modes:` line per scene.
-- `GraphicsTest_crash_<timestamp>.dmp` – only when a crash occurs.
+- `GraphicsTest_crash_<timestamp>.dmp` – only when a crash occurs. A full-memory dump (all process memory, handles, thread information and the list of unloaded DLLs), so it can be several hundred MB; open it with WinDbg (`!analyze -v`, `lmu` lists unloaded modules).
 
 ## Build
 

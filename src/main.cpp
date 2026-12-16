@@ -183,8 +183,12 @@ std::wstring WriteDump(EXCEPTION_POINTERS* ep) {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (file == INVALID_HANDLE_VALUE) return L"(dump not written)";
     MINIDUMP_EXCEPTION_INFORMATION mei{GetCurrentThreadId(), ep, FALSE};
+    // Full memory plus the unloaded-module list, so code or data of a DLL that was already unloaded can still be
+    // attributed to that DLL.
     BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
-                                static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory),
+                                static_cast<MINIDUMP_TYPE>(MiniDumpWithFullMemory | MiniDumpWithFullMemoryInfo |
+                                                           MiniDumpWithHandleData | MiniDumpWithThreadInfo |
+                                                           MiniDumpWithUnloadedModules),
                                 &mei, nullptr, nullptr);
     CloseHandle(file);
     return ok ? path : L"(dump failed)";
