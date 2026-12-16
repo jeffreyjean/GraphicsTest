@@ -86,6 +86,8 @@ FPS cap; actual performance depends on the system and render size. Use `-Overlay
 .\GraphicsTest.exe -Overlay              # manual UI with live FPS
 .\GraphicsTest.exe -Loop 10 -Toggle      # 10-minute stress loop, switching full-screen rendering / window every 10 s
 .\GraphicsTest.exe -Loop 10 -Overlay     # 10-minute stress loop with live FPS
+.\GraphicsTest.exe -Loop 10 -VulkanNoDozen     # stress loop without Microsoft's Vulkan-on-D3D12 driver
+.\GraphicsTest.exe -Loop 10 -VulkanKeepLoaded  # stress loop keeping Vulkan drivers loaded between scenes
 .\GraphicsTest.exe -Help                 # show usage without running tests
 ```
 
@@ -96,6 +98,8 @@ FPS cap; actual performance depends on the system and render size. Use `-Overlay
 | `-Stress -Loop <minutes>` | Same as `-Loop <minutes>`; explicitly states both automatic execution and the total duration. |
 | `-Overlay` | Show live FPS in the render area's top-right corner for each test. Works with manual UI, `-Stress`, and `-Loop`; hidden when omitted. |
 | `-Toggle` | Switch between full-screen rendering and window mode every 10 seconds, in the UI or during `-Stress` / `-Loop` runs. Full screen is borderless, covers the whole monitor and shows only the render surface: the toolbar, log and system information panels are hidden (the `-Overlay` FPS counter stays, in the top-right corner). Each switch is logged with the new render-area size. Direct3D 11/12 resize their swap chains to the new size (logged as `swap chain resized to WxH`), Vulkan recreates its swap chain and OpenGL follows the window size, so full screen renders at the monitor's resolution; OpenCL stretches its path-traced image (capped at about 1080p) to the window. The results CSV records FPS per display mode and the worst frame gap after a switch (see [Output](#output)). |
+| `-VulkanNoDozen` | Keep the Vulkan loader from loading Dozen, Microsoft's Vulkan-on-D3D12 driver and layer from the *OpenCL, OpenGL & Vulkan Compatibility Pack* (`Microsoft.D3DMappingLayers`), by setting `VK_LOADER_DRIVERS_DISABLE=*dzn*` and `VK_LOADER_LAYERS_DISABLE=*dzn*,*dozen*` for the process. Vulkan then runs only on the native driver. The `[Vulkan]` system information shows the variables and the devices that remain. Needs Vulkan loader 1.3.262 or later. |
+| `-VulkanKeepLoaded` | Keep the Vulkan loader, drivers and layers loaded between Vulkan scenes: the first scene creates a second `VkInstance` that is never destroyed. By default every scene loads `vulkan-1.dll`, creates and destroys its instance, and unloads the loader, which unloads the drivers too. Use it with the default to tell a load/unload problem apart from a rendering one. |
 
 Tests run sequentially in this order: **D3D12 -> D3D11 -> OpenCL -> OpenGL -> Vulkan**.
 The loop duration is for the **whole run**, not each test or each iteration. Each test gets up to
@@ -137,7 +141,7 @@ $p.ExitCode
 
 | Check | How it is detected |
 |---|---|
-| Crash in a test | SEH guard around each test → minidump `GraphicsTest_crash_*.dmp`, result FAIL, run stops |
+| Crash in a test | SEH guard around each test → minidump `GraphicsTest_crash_*.dmp`, result FAIL, run stops. The FAIL details name where it crashed and, for an access violation, what was read, written or executed (`module+0xOFFSET`, or `in no loaded module`, which usually means code or data of a DLL that was already unloaded) |
 | Crash on another thread | Unhandled-exception filter → minidump + FAIL row before the process exits |
 | TDR (D3D) | `DXGI_ERROR_DEVICE_REMOVED/HUNG/RESET`, `GetDeviceRemovedReason`, GPU not idle within 10 s |
 | TDR (any API) | System event log: `Display` event **4101** logged during the test (and once more after the run) |
@@ -154,7 +158,11 @@ On hybrid laptops the app requests the high-performance GPU (DXGI GPU preference
 
 Written to `Logs\` next to the exe (falls back to `%TEMP%\GraphicsTest\Logs` if not writable):
 
-- `GraphicsTest_<timestamp>.log` – system information and full run log.
+- `GraphicsTest_<timestamp>.log` – system information and full run log. The `[Vulkan]` section lists the Vulkan
+  devices, the available layers, any `VK_LOADER_*_DISABLE` variables and which Vulkan-path DLLs are loaded
+  (`vulkan-1.dll`, `vulkan_dzn.dll`, `dzn_layer.dll`, `dxil.dll`, `dxilconv.dll`, `nvogla64.dll`) with their base
+  addresses; every Vulkan scene logs the same module list before it starts and once its device is open, so a crash
+  dump's addresses can be matched to the modules loaded at the time.
 - `GraphicsTest_<timestamp>_results.csv` – `Timestamp,Iteration,Test,Result,DurationSec,Work,Details,WindowFps,FullScreenFps,Switches,SwitchGapMaxMs`.
   The last four columns are filled only with `-Toggle`: frames per second while the scene was in window and in full
   screen (OpenCL counts verified compute passes), the number of switches during the scene, and the longest frame

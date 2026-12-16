@@ -41,19 +41,23 @@ struct Options {
     bool stress = false;
     bool overlay = false;
     bool toggle = false;
+    bool vulkanNoDozen = false;
+    bool vulkanKeepLoaded = false;
     int loopMinutes = 0;
     bool help = false;
     std::wstring error;
 };
 
 const wchar_t kUsage[] =
-    L"Usage: GraphicsTest.exe [-Stress] [-Loop <minutes>] [-Overlay] [-Toggle]\n"
+    L"Usage: GraphicsTest.exe [-Stress] [-Loop <minutes>] [-Overlay] [-Toggle] [-VulkanNoDozen] [-VulkanKeepLoaded]\n"
     L"\n"
     L"  (no arguments)      Open the UI. Pick a test from the drop-down and press Run.\n"
     L"  -Stress             Run all tests (D3D12, D3D11, OpenCL, OpenGL, Vulkan) once, then exit.\n"
     L"  -Stress -Loop <N>   Repeat all tests for N minutes in total, then exit.\n"
     L"  -Overlay            Show live FPS in the top-right corner of the render area (default: hidden).\n"
     L"  -Toggle             Switch between full-screen rendering and window mode every 10 seconds.\n"
+    L"  -VulkanNoDozen      Keep the Vulkan loader from loading Microsoft's Vulkan-on-D3D12 driver (Dozen).\n"
+    L"  -VulkanKeepLoaded   Keep the Vulkan loader and drivers loaded between Vulkan scenes.\n"
     L"\n"
     L"Exit code: 0 = pass, 1 = fail (crash / TDR / error), 2 = bad arguments, 3 = stopped by user.\n"
     L"Logs and results (CSV) are written to the Logs folder next to the exe.\n";
@@ -75,6 +79,7 @@ bool g_closePending = false;
 int g_exitCode = kExitPass;
 std::thread g_worker;
 std::wstring g_lastDump;
+std::wstring g_lastCrashNote;
 bool g_fullScreen = false;
 std::atomic<int> g_toggleCount{0};
 WINDOWPLACEMENT g_windowedPlacement{sizeof(WINDOWPLACEMENT)};
@@ -94,6 +99,10 @@ Options ParseArgs() {
             o.overlay = true;
         } else if (_wcsicmp(name, L"Toggle") == 0) {
             o.toggle = true;
+        } else if (_wcsicmp(name, L"VulkanNoDozen") == 0) {
+            o.vulkanNoDozen = true;
+        } else if (_wcsicmp(name, L"VulkanKeepLoaded") == 0) {
+            o.vulkanKeepLoaded = true;
         } else if (_wcsicmp(name, L"Loop") == 0) {
             wchar_t* end = nullptr;
             long minutes = i + 1 < argc ? wcstol(argv[i + 1], &end, 10) : 0;
@@ -145,6 +154,30 @@ void PostText(UINT message, const std::wstring& text) {
 
 // ---------------------------------------------------------------- crash handling
 
+// "module+0xOFFSET", or a note that no loaded module contains the address (e.g. code of a DLL already unloaded).
+std::wstring ModuleAt(ULONG_PTR address) {
+    HMODULE module = nullptr;
+    wchar_t path[MAX_PATH] = L"";
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(address), &module) ||
+        !GetModuleFileNameW(module, path, MAX_PATH))
+        return Format(L"0x%llX, in no loaded module", static_cast<unsigned long long>(address));
+    const wchar_t* name = wcsrchr(path, L'\\');
+    return Format(L"%s+0x%llX", name ? name + 1 : path,
+                  static_cast<unsigned long long>(address - reinterpret_cast<ULONG_PTR>(module)));
+}
+
+// Where the crash happened and, for an access violation, what was accessed.
+std::wstring CrashNote(const EXCEPTION_RECORD* record) {
+    std::wstring note = L"at " + ModuleAt(reinterpret_cast<ULONG_PTR>(record->ExceptionAddress));
+    if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
+        const ULONG_PTR kind = record->ExceptionInformation[0];
+        note += Format(L"; %s of ", kind == 0 ? L"read" : kind == 1 ? L"write" : kind == 8 ? L"execute" : L"access") +
+                ModuleAt(record->ExceptionInformation[1]);
+    }
+    return note;
+}
+
 std::wstring WriteDump(EXCEPTION_POINTERS* ep) {
     std::wstring path = Log_Dir() + L"\\GraphicsTest_crash_" + FileStamp() + L".dmp";
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
@@ -159,14 +192,16 @@ std::wstring WriteDump(EXCEPTION_POINTERS* ep) {
 
 LONG GuardFilter(EXCEPTION_POINTERS* ep) {
     g_lastDump = WriteDump(ep);
+    g_lastCrashNote = CrashNote(ep->ExceptionRecord);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
 // Crashes on other threads (e.g. inside a driver worker thread) end the process; record them first.
 LONG WINAPI UnhandledFilter(EXCEPTION_POINTERS* ep) {
     std::wstring dump = WriteDump(ep);
-    std::wstring details = Format(L"CRASH: unhandled exception 0x%08X on thread %lu. Dump: %s",
-                                  ep->ExceptionRecord->ExceptionCode, GetCurrentThreadId(), dump.c_str());
+    std::wstring details = Format(L"CRASH: unhandled exception 0x%08X on thread %lu (%s). Dump: %s",
+                                  ep->ExceptionRecord->ExceptionCode, GetCurrentThreadId(),
+                                  CrashNote(ep->ExceptionRecord).c_str(), dump.c_str());
     Log(L"%s", details.c_str());
     Log_Result(0, L"Process", Outcome::Fail, 0, 0, details);
     return EXCEPTION_CONTINUE_SEARCH;
@@ -224,7 +259,8 @@ void WorkerMain(std::vector<int> tests, int loopMinutes) {
             DWORD exception = RunGuarded(test.fn, &ctx, &result);
             if (exception) {
                 crashed = true;
-                result = Failed(Format(L"CRASH: exception 0x%08X. Dump: %s", exception, g_lastDump.c_str()));
+                result = Failed(Format(L"CRASH: exception 0x%08X (%s). Dump: %s", exception, g_lastCrashNote.c_str(),
+                                       g_lastDump.c_str()));
             }
             SendMessageW(g_main, WM_APP_DESTROY_RENDER, 0, reinterpret_cast<LPARAM>(hwnd));
             double seconds = (GetTickCount64() - now) / 1000.0;
@@ -612,6 +648,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         ShowMessage(kUsage, false);
         return kExitPass;
     }
+    // Before anything loads vulkan-1.dll (the system information below already creates a Vulkan instance).
+    if (g_opts.vulkanNoDozen) {
+        SetEnvironmentVariableW(L"VK_LOADER_DRIVERS_DISABLE", L"*dzn*");
+        SetEnvironmentVariableW(L"VK_LOADER_LAYERS_DISABLE", L"*dzn*,*dozen*");
+    }
+    g_vulkanKeepLoaded = g_opts.vulkanKeepLoaded;
 
     std::wstring error;
     if (!Log_Init(error)) {

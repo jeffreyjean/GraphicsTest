@@ -85,6 +85,9 @@ TestResult RunOpenCL(TestContext& ctx);
 TestResult RunOpenGL(TestContext& ctx);
 TestResult RunVulkan(TestContext& ctx);
 
+// TestVulkan.cpp: -VulkanKeepLoaded keeps the Vulkan loader and drivers loaded between scenes.
+extern bool g_vulkanKeepLoaded;
+
 inline TestResult Failed(std::wstring details) {
     TestResult r;
     r.outcome = Outcome::Fail;

@@ -11,10 +11,26 @@
 #include <cstring>
 #include <vector>
 
+bool g_vulkanKeepLoaded = false;
+
 namespace {
 constexpr uint64_t kGpuTimeoutNs = 10000000000ULL;
 constexpr float kOceanSteps = 192;
 constexpr float kCloudSteps = 192;
+VkInstance g_keeperInstance = VK_NULL_HANDLE; // -VulkanKeepLoaded: never destroyed
+
+// Which of the DLLs in the Vulkan path are loaded, with base addresses to match against crash dumps.
+std::wstring LoadedVulkanModules() {
+    std::wstring list;
+    for (const wchar_t* name : {L"vulkan-1.dll", L"vulkan_dzn.dll", L"dzn_layer.dll", L"dxil.dll", L"dxilconv.dll",
+                                L"nvogla64.dll"}) {
+        HMODULE module = GetModuleHandleW(name);
+        list += (list.empty() ? L"" : L", ") +
+                (module ? Format(L"%s@0x%llX", name, static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(module)))
+                        : Format(L"%s not loaded", name));
+    }
+    return list;
+}
 
 std::wstring VkError(const wchar_t* call, VkResult result) {
     const wchar_t* name = L"";
@@ -81,6 +97,7 @@ struct Vulkan {
     PFN_vkGetInstanceProcAddr GetInstanceProcAddr = nullptr;
     PFN_vkCreateInstance CreateInstance = nullptr;
     PFN_vkEnumerateInstanceExtensionProperties EnumerateInstanceExtensionProperties = nullptr;
+    PFN_vkEnumerateInstanceLayerProperties EnumerateInstanceLayerProperties = nullptr;
 #define DECLARE(name) PFN_vk##name name = nullptr;
     INSTANCE_FUNCTIONS(DECLARE)
     DEVICE_FUNCTIONS(DECLARE)
@@ -151,7 +168,9 @@ struct Vulkan {
         if (!Load(CreateInstance, GetInstanceProcAddr(nullptr, "vkCreateInstance"), "vkCreateInstance", error) ||
             !Load(EnumerateInstanceExtensionProperties,
                   GetInstanceProcAddr(nullptr, "vkEnumerateInstanceExtensionProperties"),
-                  "vkEnumerateInstanceExtensionProperties", error))
+                  "vkEnumerateInstanceExtensionProperties", error) ||
+            !Load(EnumerateInstanceLayerProperties, GetInstanceProcAddr(nullptr, "vkEnumerateInstanceLayerProperties"),
+                  "vkEnumerateInstanceLayerProperties", error))
             return Outcome::Fail;
 
         std::vector<VkExtensionProperties> extensions;
@@ -179,6 +198,15 @@ struct Vulkan {
         VkResult result = CreateInstance(&info, nullptr, &instance);
         if (!Check(result, L"vkCreateInstance", error))
             return result == VK_ERROR_INCOMPATIBLE_DRIVER ? Outcome::Skip : Outcome::Fail;
+        if (g_vulkanKeepLoaded && !g_keeperInstance) {
+            // A second instance that is never destroyed keeps the loader from unloading its drivers and layers,
+            // and an extra loader reference keeps vulkan-1.dll itself loaded.
+            if (CreateInstance(&info, nullptr, &g_keeperInstance) == VK_SUCCESS &&
+                LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
+                Log(L"Vulkan: keeping the loader, drivers and layers loaded for the rest of the run (-VulkanKeepLoaded)");
+            else
+                Log(L"WARNING: -VulkanKeepLoaded could not create the keep-alive Vulkan instance");
+        }
 #define LOAD_INSTANCE(name) \
         if (!Load(name, GetInstanceProcAddr(instance, "vk" #name), "vk" #name, error)) return Outcome::Fail;
         INSTANCE_FUNCTIONS(LOAD_INSTANCE)
@@ -544,10 +572,25 @@ std::wstring VulkanSummary() {
         summary += L"  " + GpuSummary(properties) +
                    (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? L" (software)\n" : L"\n");
     }
+    std::vector<VkLayerProperties> layers;
+    if (Enumerate<VkLayerProperties>([&](uint32_t* n, VkLayerProperties* p) { return vk.EnumerateInstanceLayerProperties(n, p); },
+                                     layers) == VK_SUCCESS) {
+        std::wstring names;
+        for (const auto& layer : layers) names += (names.empty() ? L"" : L", ") + Widen(layer.layerName);
+        summary += L"  Layers: " + (names.empty() ? std::wstring(L"none") : names) + L"\n";
+    }
+    for (const wchar_t* variable : {L"VK_LOADER_DRIVERS_DISABLE", L"VK_LOADER_LAYERS_DISABLE"}) {
+        wchar_t value[256];
+        if (GetEnvironmentVariableW(variable, value, _countof(value)))
+            summary += Format(L"  %s=%s\n", variable, value);
+    }
+    summary += L"  Modules: " + LoadedVulkanModules() + L"\n";
     return summary;
 }
 
 TestResult RunVulkan(TestContext& ctx) {
+    // Still loaded from earlier scenes? Without -VulkanKeepLoaded everything here should have been unloaded.
+    Log(L"Vulkan modules before the scene: %s", LoadedVulkanModules().c_str());
     Vulkan vk;
     std::wstring error;
     Outcome outcome = vk.OpenInstance(error);
@@ -556,6 +599,7 @@ TestResult RunVulkan(TestContext& ctx) {
     if (outcome != Outcome::Pass) return outcome == Outcome::Skip ? Skipped(error) : Failed(error);
     std::wstring gpu = GpuSummary(vk.properties);
     Log(L"Vulkan: %s", gpu.c_str());
+    Log(L"Vulkan modules in the scene: %s", LoadedVulkanModules().c_str());
     Log(L"Vulkan storm: 24 wave components, %.0f ocean steps, %.0f cloud steps, self-shadowed cloud reflections",
         kOceanSteps, kCloudSteps);
     TestResult result;
