@@ -76,7 +76,7 @@ int g_exitCode = kExitPass;
 std::thread g_worker;
 std::wstring g_lastDump;
 bool g_fullScreen = false;
-int g_toggleCount = 0;
+std::atomic<int> g_toggleCount{0};
 WINDOWPLACEMENT g_windowedPlacement{sizeof(WINDOWPLACEMENT)};
 
 int S(int value) { return MulDiv(value, static_cast<int>(g_dpi), 96); }
@@ -217,6 +217,9 @@ void WorkerMain(std::vector<int> tests, int loopMinutes) {
             GetSystemTimeAsFileTime(&testStartUtc);
             HWND hwnd = reinterpret_cast<HWND>(SendMessageW(g_main, WM_APP_CREATE_RENDER, 0, 0));
             TestContext ctx{hwnd, deadline, &g_stopRequested, g_opts.overlay ? &g_frames : nullptr};
+            DisplayModeStats modes;
+            modes.switchCount = &g_toggleCount;
+            if (g_opts.toggle) ctx.modes = &modes;
             TestResult result;
             DWORD exception = RunGuarded(test.fn, &ctx, &result);
             if (exception) {
@@ -242,7 +245,11 @@ void WorkerMain(std::vector<int> tests, int loopMinutes) {
             else ++fail;
             Log(L"--- [%d] %s: %s (%.1f s) %s", iteration, test.name, OutcomeName(result.outcome), seconds,
                 result.details.c_str());
-            Log_Result(iteration, test.name, result.outcome, seconds, result.work, result.details);
+            if (ctx.modes)
+                Log(L"Display modes: window %.1f FPS (%.0f s), full screen %.1f FPS (%.0f s), %d switch(es), "
+                    L"worst frame gap within 1 s of a switch %.0f ms", modes.Fps(0), modes.seconds[0], modes.Fps(1),
+                    modes.seconds[1], modes.switches, modes.maxSwitchGapMs);
+            Log_Result(iteration, test.name, result.outcome, seconds, result.work, result.details, ctx.modes);
         }
     } while (loopEnd && !g_stopRequested && !crashed && GetTickCount64() < loopEnd);
 
@@ -324,12 +331,14 @@ void ToggleFullScreen() {
             return;
         }
         g_fullScreen = true;
+        ++g_toggleCount; // before the resize, so render threads attribute the next frames to the new mode
         ShowRenderOnly(true);
         SetWindowLongW(g_main, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
         SetWindowPos(g_main, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
                      mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     } else {
         g_fullScreen = false;
+        ++g_toggleCount;
         ShowRenderOnly(false);
         SetWindowLongW(g_main, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
         SetWindowPlacement(g_main, &g_windowedPlacement);
@@ -337,10 +346,9 @@ void ToggleFullScreen() {
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
     Layout();
-    ++g_toggleCount;
     RECT host{};
     GetClientRect(g_host, &host);
-    Log(L"Display mode: %s (toggle %d), render area %ldx%ld", g_fullScreen ? L"full screen" : L"window", g_toggleCount,
+    Log(L"Display mode: %s (toggle %d), render area %ldx%ld", g_fullScreen ? L"full screen" : L"window", g_toggleCount.load(),
         host.right, host.bottom);
 }
 

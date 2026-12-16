@@ -129,7 +129,7 @@ bool Log_Init(std::wstring& error) {
         error = L"Cannot create log files in " + dir;
         return false;
     }
-    fwprintf(g_csvFile, L"Timestamp,Iteration,Test,Result,DurationSec,Work,Details\n");
+    fwprintf(g_csvFile, L"Timestamp,Iteration,Test,Result,DurationSec,Work,Details,WindowFps,FullScreenFps,Switches,SwitchGapMaxMs\n");
     fflush(g_csvFile);
     return true;
 }
@@ -145,17 +145,21 @@ void Log(const wchar_t* fmt, ...) {
 }
 
 void Log_Result(int iteration, const wchar_t* test, Outcome outcome, double seconds, uint64_t work,
-                const std::wstring& details) {
+                const std::wstring& details, const DisplayModeStats* modes) {
     std::wstring escaped;
     for (wchar_t c : details) {
         if (c == L'"') escaped += L"\"\"";
         else if (c == L'\r' || c == L'\n') escaped += L' ';
         else escaped += c;
     }
+    // The -Toggle columns stay empty when the run doesn't toggle.
+    const std::wstring toggle = modes ? Format(L"%.1f,%.1f,%d,%.0f", modes->Fps(0), modes->Fps(1), modes->switches,
+                                               modes->maxSwitchGapMs)
+                                      : L",,,";
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_csvFile) return;
-    fwprintf(g_csvFile, L"%s,%d,%s,%s,%.1f,%llu,\"%s\"\n", TimeText().c_str(), iteration, test, OutcomeName(outcome),
-             seconds, static_cast<unsigned long long>(work), escaped.c_str());
+    fwprintf(g_csvFile, L"%s,%d,%s,%s,%.1f,%llu,\"%s\",%s\n", TimeText().c_str(), iteration, test, OutcomeName(outcome),
+             seconds, static_cast<unsigned long long>(work), escaped.c_str(), toggle.c_str());
     fflush(g_csvFile);
 }
 

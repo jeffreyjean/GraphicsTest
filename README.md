@@ -95,7 +95,7 @@ FPS cap; actual performance depends on the system and render size. Use `-Overlay
 | `-Loop <minutes>` | Enables stress mode automatically and repeats the entire sequence for a total time budget. Accepts a whole number from `1` through `100000`; fractions, zero, negative values, and a missing value are invalid. |
 | `-Stress -Loop <minutes>` | Same as `-Loop <minutes>`; explicitly states both automatic execution and the total duration. |
 | `-Overlay` | Show live FPS in the render area's top-right corner for each test. Works with manual UI, `-Stress`, and `-Loop`; hidden when omitted. |
-| `-Toggle` | Switch between full-screen rendering and window mode every 10 seconds, in the UI or during `-Stress` / `-Loop` runs. Full screen is borderless, covers the whole monitor and shows only the render surface: the toolbar, log and system information panels are hidden (the `-Overlay` FPS counter stays, in the top-right corner). Each switch is logged with the new render-area size. Direct3D 11/12 resize their swap chains to the new size (logged as `swap chain resized to WxH`), Vulkan recreates its swap chain and OpenGL follows the window size, so full screen renders at the monitor's resolution; OpenCL stretches its path-traced image (capped at about 1080p) to the window. |
+| `-Toggle` | Switch between full-screen rendering and window mode every 10 seconds, in the UI or during `-Stress` / `-Loop` runs. Full screen is borderless, covers the whole monitor and shows only the render surface: the toolbar, log and system information panels are hidden (the `-Overlay` FPS counter stays, in the top-right corner). Each switch is logged with the new render-area size. Direct3D 11/12 resize their swap chains to the new size (logged as `swap chain resized to WxH`), Vulkan recreates its swap chain and OpenGL follows the window size, so full screen renders at the monitor's resolution; OpenCL stretches its path-traced image (capped at about 1080p) to the window. The results CSV records FPS per display mode and the worst frame gap after a switch (see [Output](#output)). |
 
 Tests run sequentially in this order: **D3D12 -> D3D11 -> OpenCL -> OpenGL -> Vulkan**.
 The loop duration is for the **whole run**, not each test or each iteration. Each test gets up to
@@ -155,7 +155,11 @@ On hybrid laptops the app requests the high-performance GPU (DXGI GPU preference
 Written to `Logs\` next to the exe (falls back to `%TEMP%\GraphicsTest\Logs` if not writable):
 
 - `GraphicsTest_<timestamp>.log` – system information and full run log.
-- `GraphicsTest_<timestamp>_results.csv` – `Timestamp,Iteration,Test,Result,DurationSec,Work,Details`.
+- `GraphicsTest_<timestamp>_results.csv` – `Timestamp,Iteration,Test,Result,DurationSec,Work,Details,WindowFps,FullScreenFps,Switches,SwitchGapMaxMs`.
+  The last four columns are filled only with `-Toggle`: frames per second while the scene was in window and in full
+  screen (OpenCL counts verified compute passes), the number of switches during the scene, and the longest frame
+  interval in the second after a switch, in ms (it includes any Direct3D swap-chain resize). Each frame interval
+  counts toward the mode the previous frame was shown in. The log adds a `Display modes:` line per scene.
 - `GraphicsTest_crash_<timestamp>.dmp` – only when a crash occurs.
 
 ## Build
