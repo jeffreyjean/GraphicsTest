@@ -4,6 +4,7 @@
 #include <dbghelp.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <thread>
 #include <vector>
 
@@ -27,14 +28,15 @@ enum ExitCode { kExitPass = 0, kExitFail = 1, kExitBadArgs = 2, kExitStopped = 3
 
 struct TestEntry {
     const wchar_t* name;
+    const wchar_t* key; // -Test name
     TestFn fn;
 };
 const TestEntry kTests[] = {
-    {L"Direct3D 12", RunD3D12},
-    {L"Direct3D 11", RunD3D11},
-    {L"OpenCL", RunOpenCL},
-    {L"OpenGL", RunOpenGL},
-    {L"Vulkan", RunVulkan},
+    {L"Direct3D 12", L"D3D12", RunD3D12},
+    {L"Direct3D 11", L"D3D11", RunD3D11},
+    {L"OpenCL", L"OpenCL", RunOpenCL},
+    {L"OpenGL", L"OpenGL", RunOpenGL},
+    {L"Vulkan", L"Vulkan", RunVulkan},
 };
 
 struct Options {
@@ -44,16 +46,19 @@ struct Options {
     bool vulkanNoDozen = false;
     bool vulkanKeepLoaded = false;
     int loopMinutes = 0;
+    std::vector<int> tests; // -Test; empty means all
     bool help = false;
     std::wstring error;
 };
 
 const wchar_t kUsage[] =
-    L"Usage: GraphicsTest.exe [-Stress] [-Loop <minutes>] [-Overlay] [-Toggle] [-VulkanNoDozen] [-VulkanKeepLoaded]\n"
+    L"Usage: GraphicsTest.exe [-Stress] [-Loop <minutes>] [-Test <list>] [-Overlay] [-Toggle] [-VulkanNoDozen]\n"
+    L"                        [-VulkanKeepLoaded]\n"
     L"\n"
     L"  (no arguments)      Open the UI. Pick a test from the drop-down and press Run.\n"
     L"  -Stress             Run all tests (D3D12, D3D11, OpenCL, OpenGL, Vulkan) once, then exit.\n"
     L"  -Stress -Loop <N>   Repeat all tests for N minutes in total, then exit.\n"
+    L"  -Test <list>        Run only these tests in -Stress / -Loop, e.g. -Test Vulkan or -Test D3D12,Vulkan.\n"
     L"  -Overlay            Show live FPS in the top-right corner of the render area (default: hidden).\n"
     L"  -Toggle             Switch between full-screen rendering and window mode every 10 seconds.\n"
     L"  -VulkanNoDozen      Keep the Vulkan loader from loading Microsoft's Vulkan-on-D3D12 driver (Dozen).\n"
@@ -103,6 +108,23 @@ Options ParseArgs() {
             o.vulkanNoDozen = true;
         } else if (_wcsicmp(name, L"VulkanKeepLoaded") == 0) {
             o.vulkanKeepLoaded = true;
+        } else if (_wcsicmp(name, L"Test") == 0) {
+            if (i + 1 >= argc) {
+                o.error = L"-Test needs a list of tests, e.g. -Test Vulkan or -Test D3D12,Vulkan";
+                break;
+            }
+            std::wstring list = argv[++i];
+            for (size_t start = 0; start <= list.size() && o.error.empty();) {
+                size_t end = list.find(L',', start);
+                std::wstring item = list.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+                int found = -1;
+                for (int t = 0; t < static_cast<int>(_countof(kTests)); ++t)
+                    if (_wcsicmp(item.c_str(), kTests[t].key) == 0 || _wcsicmp(item.c_str(), kTests[t].name) == 0) found = t;
+                if (found < 0) o.error = L"Unknown test '" + item + L"' for -Test; use D3D12, D3D11, OpenCL, OpenGL or Vulkan";
+                else if (std::find(o.tests.begin(), o.tests.end(), found) == o.tests.end()) o.tests.push_back(found);
+                if (end == std::wstring::npos) break;
+                start = end + 1;
+            }
         } else if (_wcsicmp(name, L"Loop") == 0) {
             wchar_t* end = nullptr;
             long minutes = i + 1 < argc ? wcstol(argv[i + 1], &end, 10) : 0;
@@ -697,7 +719,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         else
             Log(L"ERROR: toggle timer could not be started (Win32 error %lu)", GetLastError());
     }
-    if (g_opts.stress) StartRun(AllTests(), g_opts.loopMinutes);
+    if (g_opts.stress) StartRun(g_opts.tests.empty() ? AllTests() : g_opts.tests, g_opts.loopMinutes);
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

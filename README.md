@@ -86,6 +86,7 @@ FPS cap; actual performance depends on the system and render size. Use `-Overlay
 .\GraphicsTest.exe -Overlay              # manual UI with live FPS
 .\GraphicsTest.exe -Loop 10 -Toggle      # 10-minute stress loop, switching full-screen rendering / window every 10 s
 .\GraphicsTest.exe -Loop 10 -Overlay     # 10-minute stress loop with live FPS
+.\GraphicsTest.exe -Loop 30 -Test Vulkan # 30-minute stress loop of the Vulkan scene only
 .\GraphicsTest.exe -Loop 10 -VulkanNoDozen     # stress loop without Microsoft's Vulkan-on-D3D12 driver
 .\GraphicsTest.exe -Loop 10 -VulkanKeepLoaded  # stress loop keeping Vulkan drivers loaded between scenes
 .\GraphicsTest.exe -Help                 # show usage without running tests
@@ -96,6 +97,7 @@ FPS cap; actual performance depends on the system and render size. Use `-Overlay
 | `-Stress` | Opens the UI, starts all five tests automatically, then closes the app when finished. One pass takes about 2.5 minutes at 30 seconds per test, plus startup and cleanup. |
 | `-Loop <minutes>` | Enables stress mode automatically and repeats the entire sequence for a total time budget. Accepts a whole number from `1` through `100000`; fractions, zero, negative values, and a missing value are invalid. |
 | `-Stress -Loop <minutes>` | Same as `-Loop <minutes>`; explicitly states both automatic execution and the total duration. |
+| `-Test <list>` | Run only the listed tests in `-Stress` / `-Loop` runs, in the order given: a comma-separated list of `D3D12`, `D3D11`, `OpenCL`, `OpenGL`, `Vulkan` (case-insensitive), e.g. `-Stress -Loop 30 -Test Vulkan`. An unknown name is an invalid argument (exit code 2). Omitted: all five. |
 | `-Overlay` | Show live FPS in the render area's top-right corner for each test. Works with manual UI, `-Stress`, and `-Loop`; hidden when omitted. |
 | `-Toggle` | Switch between full-screen rendering and window mode every 10 seconds, in the UI or during `-Stress` / `-Loop` runs. Full screen is borderless, covers the whole monitor and shows only the render surface: the toolbar, log and system information panels are hidden (the `-Overlay` FPS counter stays, in the top-right corner). Each switch is logged with the new render-area size. Direct3D 11/12 resize their swap chains to the new size (logged as `swap chain resized to WxH`), Vulkan recreates its swap chain and OpenGL follows the window size, so full screen renders at the monitor's resolution; OpenCL stretches its path-traced image (capped at about 1080p) to the window. The results CSV records FPS per display mode and the worst frame gap after a switch (see [Output](#output)). |
 | `-VulkanNoDozen` | Keep the Vulkan loader from loading Dozen, Microsoft's Vulkan-on-D3D12 driver and layer from the *OpenCL, OpenGL & Vulkan Compatibility Pack* (`Microsoft.D3DMappingLayers`), by setting `VK_LOADER_DRIVERS_DISABLE=*dzn*` and `VK_LOADER_LAYERS_DISABLE=*dzn*,*dozen*` for the process. Vulkan then runs only on the native driver. The `[Vulkan]` system information shows the variables and the devices that remain. Needs Vulkan loader 1.3.262 or later. |
