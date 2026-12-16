@@ -180,6 +180,42 @@ TestResult RunD3D12(TestContext& ctx) {
     D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     while (ctx.ShouldContinue()) {
+        // Follow the window size (e.g. -Toggle), so full screen renders at native resolution instead of stretching.
+        GetClientRect(ctx.hwnd, &rc);
+        if (rc.right > 0 && rc.bottom > 0 &&
+            (static_cast<UINT>(rc.right) != width || static_cast<UINT>(rc.bottom) != height)) {
+            if (!waitFor(lastFence)) {
+                failure = L"GPU did not go idle within 10 s before a swap chain resize (possible hang)";
+                break;
+            }
+            width = static_cast<UINT>(rc.right);
+            height = static_cast<UINT>(rc.bottom);
+            for (auto& buffer : backBuffers) buffer.Reset();
+            depth.Reset();
+            hr = swap->ResizeBuffers(kFrames, width, height, DXGI_FORMAT_UNKNOWN, 0);
+            for (UINT i = 0; SUCCEEDED(hr) && i < kFrames; ++i) {
+                hr = swap->GetBuffer(i, IID_PPV_ARGS(&backBuffers[i]));
+                if (FAILED(hr)) break;
+                D3D12_CPU_DESCRIPTOR_HANDLE handle = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+                handle.ptr += static_cast<SIZE_T>(i) * rtvSize;
+                device->CreateRenderTargetView(backBuffers[i].Get(), nullptr, handle);
+            }
+            depthDesc.Width = width;
+            depthDesc.Height = height;
+            if (SUCCEEDED(hr))
+                hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &depthDesc,
+                                                     D3D12_RESOURCE_STATE_DEPTH_WRITE, &depthClear,
+                                                     IID_PPV_ARGS(&depth));
+            if (FAILED(hr)) {
+                failure = Format(L"Swap chain resize to %ux%u failed: ", width, height) + HrToString(hr);
+                break;
+            }
+            device->CreateDepthStencilView(depth.Get(), nullptr, dsv);
+            aspect = static_cast<float>(width) / static_cast<float>(height);
+            viewport = {0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+            scissor = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+            Log(L"Direct3D 12: swap chain resized to %ux%u", width, height);
+        }
         UINT index = swap->GetCurrentBackBufferIndex();
         if (!waitFor(frameFence[index])) {
             failure = L"GPU frame did not complete within 10 s (possible hang)";

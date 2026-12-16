@@ -116,6 +116,33 @@ TestResult RunD3D11(TestContext& ctx) {
     float aspect = static_cast<float>(width) / static_cast<float>(height);
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     while (ctx.ShouldContinue()) {
+        // Follow the window size (e.g. -Toggle), so full screen renders at native resolution instead of stretching.
+        GetClientRect(ctx.hwnd, &rc);
+        if (rc.right > 0 && rc.bottom > 0 &&
+            (static_cast<UINT>(rc.right) != width || static_cast<UINT>(rc.bottom) != height)) {
+            width = static_cast<UINT>(rc.right);
+            height = static_cast<UINT>(rc.bottom);
+            context->OMSetRenderTargets(0, nullptr, nullptr);
+            rtv.Reset();
+            backBuffer.Reset();
+            dsv.Reset();
+            depth.Reset();
+            context->Flush();
+            depthDesc.Width = width;
+            depthDesc.Height = height;
+            hr = swap->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
+            if (SUCCEEDED(hr)) hr = swap->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+            if (SUCCEEDED(hr)) hr = device->CreateRenderTargetView(backBuffer.Get(), nullptr, &rtv);
+            if (SUCCEEDED(hr)) hr = device->CreateTexture2D(&depthDesc, nullptr, &depth);
+            if (SUCCEEDED(hr)) hr = device->CreateDepthStencilView(depth.Get(), nullptr, &dsv);
+            if (FAILED(hr)) {
+                failure = Format(L"Swap chain resize to %ux%u failed: ", width, height) + HrToString(hr);
+                break;
+            }
+            aspect = static_cast<float>(width) / static_cast<float>(height);
+            viewport = {0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+            Log(L"Direct3D 11: swap chain resized to %ux%u", width, height);
+        }
         float cb[4] = {(GetTickCount64() - start) / 1000.0f, aspect, kCubeTessellation, kSceneLights};
         context->UpdateSubresource(constants.Get(), 0, nullptr, cb, 0, 0);
         const float background[] = {0.045f, 0.018f, 0.008f, 1};

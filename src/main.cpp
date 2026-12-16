@@ -53,7 +53,7 @@ const wchar_t kUsage[] =
     L"  -Stress             Run all tests (D3D12, D3D11, OpenCL, OpenGL, Vulkan) once, then exit.\n"
     L"  -Stress -Loop <N>   Repeat all tests for N minutes in total, then exit.\n"
     L"  -Overlay            Show live FPS in the top-right corner of the render area (default: hidden).\n"
-    L"  -Toggle             Switch the window between full screen and window mode every 10 seconds.\n"
+    L"  -Toggle             Switch between full-screen rendering and window mode every 10 seconds.\n"
     L"\n"
     L"Exit code: 0 = pass, 1 = fail (crash / TDR / error), 2 = bad arguments, 3 = stopped by user.\n"
     L"Logs and results (CSV) are written to the Logs folder next to the exe.\n";
@@ -301,6 +301,18 @@ void UpdateFpsOverlay() {
     g_overlayTick = now;
 }
 
+void Layout();
+
+// -Toggle full screen shows only the rendering: the toolbar, log and system information are hidden and the
+// render host loses its border, so the render surface covers the whole monitor (Layout()).
+void ShowRenderOnly(bool renderOnly) {
+    for (HWND c : {g_label, g_combo, g_run, g_stop, g_status, g_log, g_sysinfo})
+        ShowWindow(c, renderOnly ? SW_HIDE : SW_SHOW);
+    const LONG_PTR ex = GetWindowLongPtrW(g_host, GWL_EXSTYLE);
+    SetWindowLongPtrW(g_host, GWL_EXSTYLE, renderOnly ? ex & ~WS_EX_CLIENTEDGE : ex | WS_EX_CLIENTEDGE);
+    SetWindowPos(g_host, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+}
+
 // -Toggle: borderless full screen on the window's monitor, then back to the saved window placement.
 void ToggleFullScreen() {
     const LONG style = GetWindowLongW(g_main, GWL_STYLE);
@@ -311,16 +323,20 @@ void ToggleFullScreen() {
             Log(L"WARNING: full screen toggle skipped (Win32 error %lu)", GetLastError());
             return;
         }
+        g_fullScreen = true;
+        ShowRenderOnly(true);
         SetWindowLongW(g_main, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
         SetWindowPos(g_main, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
                      mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     } else {
+        g_fullScreen = false;
+        ShowRenderOnly(false);
         SetWindowLongW(g_main, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
         SetWindowPlacement(g_main, &g_windowedPlacement);
         SetWindowPos(g_main, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
-    g_fullScreen = !g_fullScreen;
+    Layout();
     ++g_toggleCount;
     RECT host{};
     GetClientRect(g_host, &host);
@@ -384,17 +400,25 @@ void Layout() {
     int top = y + barH + m;
     int available = (std::max)(0, height - top - m);
     int hostH = available * 3 / 5;
-    MoveWindow(g_host, m, top, leftW, hostH, TRUE);
-    MoveWindow(g_log, m, top + hostH + m, leftW, (std::max)(0, available - hostH - m), TRUE);
-    MoveWindow(g_sysinfo, width - infoW - m, m, infoW, (std::max)(0, height - 2 * m), TRUE);
+    if (g_fullScreen) {
+        MoveWindow(g_host, 0, 0, width, height, TRUE);
+    } else {
+        MoveWindow(g_host, m, top, leftW, hostH, TRUE);
+        MoveWindow(g_log, m, top + hostH + m, leftW, (std::max)(0, available - hostH - m), TRUE);
+        MoveWindow(g_sysinfo, width - infoW - m, m, infoW, (std::max)(0, height - 2 * m), TRUE);
+    }
     if (g_render) {
         RECT host;
         GetClientRect(g_host, &host);
         MoveWindow(g_render, 0, 0, host.right, host.bottom, TRUE);
     }
-    if (g_overlay)
-        SetWindowPos(g_overlay, HWND_TOP, m + (std::max)(m, leftW - S(180) - m), top + m,
+    if (g_overlay) {
+        RECT host;
+        GetWindowRect(g_host, &host);
+        MapWindowPoints(HWND_DESKTOP, g_main, reinterpret_cast<POINT*>(&host), 2);
+        SetWindowPos(g_overlay, HWND_TOP, (std::max)(host.left + m, host.right - S(180) - m), host.top + m,
                      S(180), S(28), SWP_NOACTIVATE);
+    }
 }
 
 void CreateControls(HWND hwnd) {
